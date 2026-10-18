@@ -451,6 +451,9 @@ add_executable(lidar_align_test
     ${SS_SRC}/app/DepthPng.cpp)
 ss_configure_app(lidar_align_test)
 
+add_executable(train_loss_test ${SS_SRC}/app/tests/train_loss_test.cpp)
+ss_configure_app(train_loss_test)
+
 add_executable(system_recorder_test
     ${SS_SRC}/app/tests/system_recorder_test.cpp)
 ss_configure_app(system_recorder_test)

@@ -614,10 +614,16 @@ int spirula_train_main(int argc, char** argv) {
             g_train_stop.store(&session.stop_requested);
             std::signal(SIGINT, trainOnInterrupt);
         }
-        session.train(cb);
-        if (stop_on_interrupt) {
-            std::signal(SIGINT, SIG_DFL);
-            g_train_stop.store(nullptr);
+        {
+            struct RestoreTrainInterrupt {
+                bool enabled;
+                ~RestoreTrainInterrupt() {
+                    if (!enabled) return;
+                    std::signal(SIGINT, SIG_DFL);
+                    g_train_stop.store(nullptr);
+                }
+            } restore_interrupt{stop_on_interrupt};
+            session.train(cb);
         }
         if (g_train_interrupted.load()) {
             std::printf("%s\n", format(cmsg::train_stopped_resume,

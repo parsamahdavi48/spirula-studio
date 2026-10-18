@@ -1,6 +1,7 @@
 // TrainerCore.cpp -- see TrainerCore.h.
 
 #include "app/TrainerCore.h"
+#include "app/TrainLoss.h"
 #include "backend/api/BackendRuntime.h"
 #include "core/Env.h"
 #include "core/SphericalBeta.h"
@@ -1589,19 +1590,18 @@ std::map<std::string, float> TrainerSession::train_step(int step) {
         throw std::runtime_error("GPU backend error at step " +
                                  std::to_string(step) + ": " + err);
 
-    // Divergence never recovers, and the run otherwise continues in silence to
-    // a black render and a checkpoint with zero splats. Reported values sit
-    // well under 10, so 1e3 is clear of anything legitimate.
+    // Unwind before another periodic or final save can replace the existing checkpoint.
+    check_training_losses(step, losses);
+
+    // A large finite RGB loss is a warning, not proof of numerical failure.
     if (!_diverged_loss_reported) {
         for (const auto& [name, value] : losses) {
             if (name == "cur_num_splats" || name == "max_num_splats" ||
                 name == "num_added" || name == "num_dead" ||
                 name == "num_relocated")
                 continue;
-            // Magnitude only for rgb_loss: the others carry scene-dependent
-            // units (depth, TV) with no comparable ceiling.
             const bool huge = name == "rgb_loss" && std::fabs(value) > 1e3f;
-            if (std::isfinite(value) && !huge) continue;
+            if (!huge) continue;
             _diverged_loss_reported = true;
             log(lfmt(lmsg::warn_diverged_loss,
                      {(long long)step, name, (double)value}));
@@ -1687,7 +1687,7 @@ void TrainerSession::observe_memory(int step, int64_t splats_ran) {
               gib(0.99 * v.total_bytes - v.others_bytes), std::string(pct)}));
 }
 
-void TrainerSession::train(const TrainerCallbacks& cb) {
+void TrainerSession::train(const TrainerCallbacks& cb) try {
     {
         std::lock_guard<std::mutex> lk(_time_mutex);
         _start_time = std::chrono::steady_clock::now();
@@ -1846,6 +1846,14 @@ void TrainerSession::train(const TrainerCallbacks& cb) {
         _system.stop();
         log(lfmt(lmsg::perf_log_report, {_perf_dir.string()}));
     }
+} catch (...) {
+    {
+        std::lock_guard<std::mutex> lk(_time_mutex);
+        _end_time = std::chrono::steady_clock::now();
+    }
+    training_time_s = elapsed_seconds();
+    if (_system.running()) _system.stop();
+    throw;
 }
 
 std::string TrainerSession::progress_json() {
