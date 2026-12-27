@@ -257,7 +257,19 @@ struct RenderProject {
     // carried across the difference.
     spirula::Sim3 placement;
 
+    struct Timeline {
+        double length = 0, fps = 0;
+        double review[2]{}, output[2]{};
+        bool enabled() const { return length || fps || review[1] || output[1]; }
+    } timeline;
+    double motion_end() const;
     double duration() const;
+    double edit_fps() const { return timeline.fps > 0 ? timeline.fps : output.fps; }
+    double range_start(bool review) const;
+    double range_end(bool review) const;
+    double sample_time(int frame) const;
+    enum class Resize { Extend, Trim, Retime };
+    bool resize_timeline(double seconds, Resize mode);
     bool looped() const { return motion.loop && keys.size() >= 2; }
     // The lens at key `i`: its own, or glided in time between the keys
     // around it that have one (held past the last, and across a change of

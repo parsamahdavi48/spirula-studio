@@ -506,6 +506,16 @@ void RenderSession::ask_save_as() {
 void RenderSession::save_to(const std::string& path) {
     _project.placement = primary_placement();
     try {
+        if (_project.timeline.enabled() && path == _project_path && !path.empty() &&
+            fs::exists(fs::u8path(path)) && !load_project(path).timeline.enabled()) {
+            if (_pick) {
+                const auto old = fs::u8path(path);
+                _pick(Pick::SaveProject, old.parent_path().string(), old.stem().string() + "-v2.json");
+            }
+            _status_err = true;
+            _status = msg::project_save_as.get();
+            return;
+        }
         save_project(_project, path);
         _project_path = path;
         _saved_json = project_to_json(_project);
@@ -651,7 +661,8 @@ void RenderSession::click_select(int index, bool ctrl, bool shift) {
 void RenderSession::set_playing(bool on) {
     _playing = on && !_project.keys.empty();
     if (!_playing) return;
-    if (_time >= _project.duration() - 1e-6) _time = _project.keys.front().time;
+    if (_time >= _project.range_end(true) - 1e-6 || _time < _project.range_start(true))
+        _time = _project.range_start(true);
     _play_from = _time;
     _play_clock = now_s();
 }
@@ -668,7 +679,7 @@ double RenderSession::next_key_time() const {
     int one = single_selected();
     // A playhead on a key counts as that key chosen: two keys at one time
     // would make a gap of no time at all.
-    const double half_frame = 0.5 / std::max(_project.output.fps, 1.0);
+    const double half_frame = 0.5 / std::max(_project.edit_fps(), 1.0);
     for (int i = 0; one < 0 && i < (int)k.size(); i++)
         if (std::fabs(k[(size_t)i].time - _time) < half_frame) one = i;
     if (one >= 0 && one + 1 < (int)k.size())
@@ -684,10 +695,10 @@ double RenderSession::next_key_time() const {
 int RenderSession::add_key(double time, bool select) {
     std::vector<Keyframe>& keys = _project.keys;
     time = std::max(0.0, time);
-    const double frame = 0.5 / std::max(_project.output.fps, 1.0);
+    const double frame = 0.5 / std::max(_project.edit_fps(), 1.0);
     const bool inside = keys.size() >= 2 && time > keys.front().time + frame &&
                         (time < keys.back().time - frame ||
-                         (_project.looped() && time < _project.duration() - frame));
+                         (_project.looped() && time < _project.motion_end() - frame));
     if (!inside) return add_key_from_view(time, select);
     // Where the camera already is at that moment, so nothing else moves.
     const CameraState c = trajectory().at(time);
@@ -703,7 +714,7 @@ int RenderSession::add_key(double time, bool select) {
     if (a.aim && b.aim) {
         // Aimed on both sides: aimed here too, at the point between theirs.
         const double span = std::max(b.time > a.time ? b.time - a.time
-                                                     : _project.duration() - a.time, 1e-9);
+                                                     : _project.motion_end() - a.time, 1e-9);
         const double f = std::clamp((time - a.time) / span, 0.0, 1.0);
         k.aim = true;
         for (int d = 0; d < 3; d++) k.target[d] = a.target[d] + (b.target[d] - a.target[d]) * f;
@@ -922,7 +933,7 @@ void RenderSession::smooth_pass(double strength) {
     bool any = false;
     for (int i = 0; i < n; i++) any = any || selected(i);
     const bool loop = _project.looped();
-    const double period = _project.duration() - k.front().time;
+    const double period = _project.motion_end() - k.front().time;
     const std::vector<Keyframe> was = k;
     auto lerp_at = [&](int i, auto get, int dims, double* out) {
         const int a = i - 1, b = i + 1;
@@ -2129,8 +2140,8 @@ void RenderSession::poll() {
             _playing = false;
     }
     if (_playing) {
-        const double T = _project.duration();
-        const double first = _project.keys.empty() ? 0.0 : _project.keys.front().time;
+        const double T = _project.range_end(true);
+        const double first = _project.range_start(true);
         _time = _play_from + (now_s() - _play_clock);
         if (_time >= T) {
             if (_loop && T > first) {
@@ -2238,8 +2249,7 @@ void RenderSession::start_export(bool no_builtin, bool confirmed) {
                          suggested_output_name());
         return;
     }
-    const double T = _project.duration();
-    if (!photo && T <= _project.keys.front().time) {
+    if (!photo && _project.range_end(false) <= _project.range_start(false)) {
         note(msg::need_two_keys.get());
         _status_err = true;
         return;
@@ -2319,10 +2329,9 @@ void RenderSession::poll_export() {
         // A slice of each window frame, so the window keeps drawing: the
         // renders and the encoder work on their own threads meanwhile.
         const double budget = now_s() + 0.012;
-        const double first = _project.keys.front().time;
         auto time_of = [&](int frame) {
             return j.photo ? _time
-                           : std::min(first + frame / std::max(o.fps, 1.0), _project.duration());
+                           : _project.sample_time(frame);
         };
         do {
             if (!j.unread) {

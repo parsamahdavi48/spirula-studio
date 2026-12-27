@@ -10,6 +10,7 @@
 #include "app/gui/ViewportPanel.h"
 #include "i18n/catalog/Gui.h"
 #include "i18n/catalog/Render.h"
+#include "i18n/catalog/Timeline.h"
 
 #include "imgui.h"
 
@@ -89,10 +90,66 @@ void RenderSession::draw_timeline() {
     ui::help_on_hover(msg::tl_end);
     ImGui::SameLine();
     char now[64];
-    const double fps = std::max(_project.output.fps, 1.0);
+    const double fps = std::max(_project.edit_fps(), 1.0);
     std::snprintf(now, sizeof now, "%6.2f / %.2f s   #%d", _time, _project.duration(),
                   std::max(1, (int)std::lround((_time - first) * fps) + 1));
-    ui::TextRaw(now);
+    auto resize = [&](RenderProject::Resize mode) {
+        if (!_project.resize_timeline(_requested_end, mode)) return false;
+        _time = std::min(_time, _project.duration());
+        _playing = false;
+        project_changed();
+        return true;
+    };
+    ui::ButtonRaw(now);
+    if (ImGui::IsItemHovered() && (ImGui::IsMouseDoubleClicked(0) || ImGui::IsMouseClicked(1))) {
+        _requested_end = T;
+        _resize_warning = false;
+        ImGui::OpenPopup("##duration");
+    }
+    if (ImGui::BeginPopup("##duration")) {
+        ui::Text(msg::tl_length);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(px(180));
+        ui::InputDoubleRaw("##seconds", &_requested_end, 0, 0, "%.10g");
+        if (ui::Button(msg::tl_length) || ImGui::IsKeyPressed(ImGuiKey_Enter)) {
+            if (resize(RenderProject::Resize::Extend)) ImGui::CloseCurrentPopup();
+            else _resize_warning = true;
+        }
+        ImGui::SameLine();
+        if (ui::Button(msg::tl_retime) && resize(RenderProject::Resize::Retime)) ImGui::CloseCurrentPopup();
+        if (_resize_warning && _requested_end < T) {
+            if (ui::Button(msg::tl_trim) && resize(RenderProject::Resize::Trim)) ImGui::CloseCurrentPopup();
+            ImGui::SameLine();
+            if (ui::Button(msg::render_cancel)) ImGui::CloseCurrentPopup();
+        }
+        auto& tl = _project.timeline;
+        double rate = fps;
+        ImGui::SetNextItemWidth(px(100));
+        if (ui::InputDouble(msg::tl_edit_fps, &rate, "%.6g") && rate >= 1 && rate <= 240) {
+            tl.fps = rate;
+            project_changed();
+        }
+        auto range = [&](const Msg& name, double* values) {
+            ImGui::PushID(name.id);
+            ui::Text(name);
+            double current[2] = {values[0], values[1] > 0 ? values[1] : T};
+            for (int i = 0; i < 2; ++i) {
+                if (i) ImGui::SameLine();
+                ImGui::SetNextItemWidth(px(96));
+                if (ui::InputDoubleRaw(i ? "##to" : "##from", &current[i], 0, 0, "%.9g") &&
+                    current[0] >= 0 && current[1] <= T && current[1] > current[0]) {
+                    values[0] = current[0];
+                    values[1] = current[1];
+                    project_changed();
+                }
+            }
+            ImGui::PopID();
+        };
+        range(msg::tl_review, tl.review);
+        range(msg::tl_export, tl.output);
+        ui::TextDisabled(msg::tl_copy);
+        ImGui::EndPopup();
+    }
     ImGui::SameLine();
     ui::Checkbox(msg::tl_loop, &_loop);
 
@@ -263,7 +320,7 @@ void RenderSession::draw_timeline() {
     }
     // A loop comes back to its first key: drawn there, hollow.
     if (_project.looped()) {
-        const float x = x_of(T), r = px(6.0f);
+        const float x = x_of(_project.motion_end()), r = px(6.0f);
         const ImVec2 pts[4] = {ImVec2(x, key_y - r), ImVec2(x + r, key_y),
                                ImVec2(x, key_y + r), ImVec2(x - r, key_y)};
         dl->AddPolyline(pts, 4, ImGui::GetColorU32(kTextSecondary), px(1.5f), ImDrawFlags_Closed);
@@ -277,8 +334,13 @@ void RenderSession::draw_timeline() {
 
     // Input: a key is picked and dragged in time; anywhere else scrubs.
     const double frame = 1.0 / fps;
+    const bool edge = hovered && std::abs(mouse.x - x_of(T)) <= px(6) && mouse.y <= ruler_y + px(5);
+    dl->AddLine(ImVec2(x_of(T), a.y), ImVec2(x_of(T), ruler_y), head, px(3));
+    if (edge || _edge_from > 0) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     const bool double_lane = in_lane && ImGui::IsMouseDoubleClicked(0);
-    if (double_lane) {
+    if (edge && ImGui::IsItemClicked(0)) {
+        _edge_from = T;
+    } else if (double_lane) {
         const double at = t_of(mouse.x);
         int incoming = -1, outgoing = -1;
         for (int i = 0; i < (int)shots.size(); ++i) {
@@ -313,6 +375,7 @@ void RenderSession::draw_timeline() {
             // At constant speed only the ends have a time of their own.
             const bool fixed = _project.motion.constant_speed && hot > 0 &&
                                hot + 1 < (int)_project.keys.size();
+            _drag_span = span;
             _drag_key = fixed ? -1 : hot;
             _drag_key_from = _project.keys[(size_t)hot].time;
             _time = visits[(size_t)hot];
@@ -323,7 +386,8 @@ void RenderSession::draw_timeline() {
     }
     if (active && _drag_key >= 0 && _drag_key < (int)_project.keys.size() &&
         ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
-        const double dt = t_of(mouse.x) - t_of(ImGui::GetIO().MouseClickedPos[0].x);
+        const double dt = (mouse.x - ImGui::GetIO().MouseClickedPos[0].x) * _drag_span /
+                          std::max(1.0f, w - 2 * pad);
         const double moved = std::round((_drag_key_from + dt) / frame) * frame;
         // Every selected key shifts together, so a group keeps its spacing.
         const double shift = std::max(0.0, moved) - _project.keys[(size_t)_drag_key].time;
@@ -390,12 +454,18 @@ void RenderSession::draw_timeline() {
         project_changed();
     }
     if (_scrubbing && active) _time = std::round(t_of(mouse.x) / frame) * frame;
+    if (_edge_from > 0 && active && ImGui::IsMouseDragging(0)) {
+        const double delta = ImGui::GetMouseDragDelta(0).x * _edge_from * 1.04 / std::max(1.0f, w - 2 * pad);
+        _requested_end = std::round((_edge_from + delta) * fps) / fps;
+        if (_requested_end >= _edge_from) resize(RenderProject::Resize::Extend);
+    }
     if (!active) {
+        _edge_from = 0;
         _drag_key = -1;
         _drag_shot = -1;
         _scrubbing = false;
     }
-    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && hot < 0 && shot_hot < 0 && !double_lane)
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && hot < 0 && shot_hot < 0 && !double_lane && !edge)
         add_key(std::round(t_of(mouse.x) / frame) * frame, true);
     if (hovered && hot >= 0 && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
         if (!selected(hot)) select_only(hot);
@@ -555,7 +625,7 @@ void RenderSession::steer_preview(bool hovered, bool active) {
 
     int k = _pv_key < (int)_project.keys.size() ? _pv_key : -1;
     if (k < 0) {
-        const double half = 0.5 / std::max(_project.output.fps, 1.0);
+        const double half = 0.5 / std::max(_project.edit_fps(), 1.0);
         const std::vector<double>& visits = trajectory().key_times();
         for (int i = 0; i < (int)visits.size(); i++)
             if (std::fabs(visits[(size_t)i] - _time) < half ||

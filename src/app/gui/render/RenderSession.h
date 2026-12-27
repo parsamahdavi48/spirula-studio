@@ -439,6 +439,8 @@ private:
     double _drag_key_from = 0.0;
     // A shot's start, its arrival's end, or its own way out's start or end
     // (0..3), in hand.
+    double _requested_end = 0, _edge_from = 0, _drag_span = 0;
+    bool _resize_warning = false;
     struct PathEdit {
         double move[3]{}, degrees[3]{}, scale = 1;
         int pivot = 0;
