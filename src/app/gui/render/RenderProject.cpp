@@ -149,6 +149,9 @@ void write_style(JsonWriter& w, const SourceStyle& y) {
     w.object();
     w.field("points", kPointStyleNames[(int)y.point_style]);
     w.field("point_px", y.point_px);
+    if (y.subpixel) w.field("subpixel", true);
+    if (y.splat_scale != 1.0f) w.field("splat_scale", y.splat_scale);
+    if (y.splat_opacity != 1.0f) w.field("splat_opacity", y.splat_opacity);
     w.field("sphere_radius", y.sphere_radius);
     w.field("cameras", y.cameras);
     w.field("shade", y.shade);
@@ -163,6 +166,9 @@ SourceStyle read_style(const JsonValue& o) {
     y.point_style = (PointStyle)name_index(kPointStyleNames, get_str(o, "points"), 1);
     y.point_px = (float)std::clamp(get_num(o, "point_px", 3.0), 0.5, 64.0);
     y.sphere_radius = (float)std::clamp(get_num(o, "sphere_radius", 0.004), 1e-6, 1.0);
+    y.subpixel = get_bool(o, "subpixel", false);
+    y.splat_scale = (float)std::clamp(get_num(o, "splat_scale", 1.0), 0.01, 4.0);
+    y.splat_opacity = (float)std::clamp(get_num(o, "splat_opacity", 1.0), 0.0, 1.0);
     y.cameras = get_bool(o, "cameras", false);
     y.shade = get_bool(o, "shade", true);
     y.flat = get_bool(o, "flat", false);
@@ -472,7 +478,8 @@ bool SourceStyle::operator==(const SourceStyle& o) const {
     return point_style == o.point_style && point_px == o.point_px &&
            sphere_radius == o.sphere_radius && cameras == o.cameras && shade == o.shade &&
            flat == o.flat && colour == o.colour && sh_degree == o.sh_degree &&
-           primitive == o.primitive;
+           subpixel == o.subpixel && splat_scale == o.splat_scale &&
+           splat_opacity == o.splat_opacity && primitive == o.primitive;
 }
 
 void RenderProject::look_at(int source, double t, const std::vector<double>& key_times,
@@ -503,7 +510,11 @@ void RenderProject::look_at(int source, double t, const std::vector<double>& key
     // Sizes glide; what can only be one thing or the other is crossfaded.
     from.point_px = (float)(a->point_px + (b->point_px - a->point_px) * w);
     from.sphere_radius = (float)(a->sphere_radius + (b->sphere_radius - a->sphere_radius) * w);
+    from.splat_scale = (float)(a->splat_scale + (b->splat_scale - a->splat_scale) * w);
+    from.splat_opacity = (float)(a->splat_opacity + (b->splat_opacity - a->splat_opacity) * w);
     to = *b;
+    to.splat_scale = from.splat_scale;
+    to.splat_opacity = from.splat_opacity;
     to.point_px = from.point_px;
     to.sphere_radius = from.sphere_radius;
     if (to == from) return;
@@ -632,8 +643,22 @@ void RenderProject::assign_source_ids() {
     }
 }
 
+bool RenderProject::enhanced() const {
+    if (timeline.enabled() || library || sources.size() > 4) return true;
+    auto changed = [](const SourceStyle& s) {
+        return s.subpixel || s.splat_scale != 1.0f || s.splat_opacity != 1.0f;
+    };
+    for (const auto& source : sources)
+        if (changed(source.style)) return true;
+    for (const auto& key : keys)
+        for (const auto& look : key.looks)
+            if (changed(look.style)) return true;
+    return false;
+}
+
 std::string project_to_json(const RenderProject& p) {
-    if (p.enhanced() && std::any_of(p.sources.begin(), p.sources.end(), [](const Source& s) { return !s.id; })) {
+    const bool enhanced = p.enhanced();
+    if (enhanced && std::any_of(p.sources.begin(), p.sources.end(), [](const Source& s) { return !s.id; })) {
         auto copy = p;
         copy.assign_source_ids();
         return project_to_json(copy);
@@ -641,8 +666,8 @@ std::string project_to_json(const RenderProject& p) {
     JsonWriter w;
     w.object();
     w.field("format", kFormat);
-    w.field("version", p.enhanced() ? 2 : kVersion);
-    if (p.enhanced()) {
+    w.field("version", enhanced ? 2 : kVersion);
+    if (enhanced) {
         w.key("timeline").object();
         w.key("length").raw(json_number_exact(p.timeline.length));
         w.key("fps").raw(json_number_exact(p.timeline.fps));
@@ -706,7 +731,7 @@ std::string project_to_json(const RenderProject& p) {
     for (const Source& s : p.sources) {
         w.object();
         w.field("path", s.path);
-        if (p.enhanced()) w.field("id", s.id);
+        if (enhanced) w.field("id", s.id);
         w.key("style");
         write_style(w, s.style);
         w.end();
@@ -718,7 +743,7 @@ std::string project_to_json(const RenderProject& p) {
         w.object();
         w.key("start").raw(json_number_exact(s.start));
         w.field("source", s.source);
-        if (p.enhanced() && s.source >= 0 && s.source < (int)p.sources.size())
+        if (enhanced && s.source >= 0 && s.source < (int)p.sources.size())
             w.field("source_id", p.sources[(size_t)s.source].id);
         w.field("transition", kTransitionNames[(int)s.transition]);
         w.key("duration").raw(json_number_exact(s.duration));
@@ -761,7 +786,7 @@ std::string project_to_json(const RenderProject& p) {
             for (const KeyLook& l : k.looks) {
                 w.object();
                 w.field("source", l.source);
-                if (p.enhanced() && l.source >= 0 && l.source < (int)p.sources.size())
+                if (enhanced && l.source >= 0 && l.source < (int)p.sources.size())
                     w.field("source_id", p.sources[(size_t)l.source].id);
                 w.key("style");
                 write_style(w, l.style);

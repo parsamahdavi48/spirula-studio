@@ -1478,7 +1478,9 @@ void RenderSession::draw_effects_section(float full) {
                 if (ui::SliderFloatRaw("##pr", &y.sphere_radius, 0.0005f, 0.05f, "%.4f",
                                        ImGuiSliderFlags_Logarithmic))
                     project_changed();
-            } else if (ui::SliderFloatRaw("##px", &y.point_px, 1.0f, 24.0f, "%.1f px")) {
+            } else if (ui::SliderFloatRaw("##px", &y.point_px, 1.0f, 24.0f, "%.1f px",
+                                          ImGuiSliderFlags_AlwaysClamp)) {
+                y.subpixel = true;
                 project_changed();
             }
             ui::help_on_hover(msg::point_size_help);
@@ -1490,6 +1492,22 @@ void RenderSession::draw_effects_section(float full) {
             ImGui::SameLine();
             if (ui::Checkbox(msg::mesh_colour, &y.colour)) project_changed();
         } else {
+            float size = y.splat_scale * 100.0f;
+            ImGui::SetNextItemWidth(w);
+            ::gui::form_label(msg::splat_size.get());
+            if (ui::SliderFloatRaw("##splatSize", &size, 1.0f, 400.0f, "%.0f%%",
+                                   ImGuiSliderFlags_AlwaysClamp)) {
+                y.splat_scale = size / 100.0f;
+                project_changed();
+            }
+            float opacity = y.splat_opacity * 100.0f;
+            ImGui::SetNextItemWidth(w);
+            ::gui::form_label(msg::splat_opacity.get());
+            if (ui::SliderFloatRaw("##splatOpacity", &opacity, 0.0f, 100.0f, "%.0f%%",
+                                   ImGuiSliderFlags_AlwaysClamp)) {
+                y.splat_opacity = opacity / 100.0f;
+                project_changed();
+            }
             // What it is rendered as: the viewport's choice unless set here.
             // Automatic unless one is chosen; only that choice is a word, the
             // rest are identifiers.

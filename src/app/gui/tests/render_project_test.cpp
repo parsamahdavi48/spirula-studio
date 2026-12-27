@@ -728,6 +728,21 @@ void test_looks() {
     const RenderProject q = project_from_json(project_to_json(p));
     check(q.keys.size() == 3 && q.keys[2].looks.size() == 1 && q.keys[2].looks[0].style == l.style,
           "a keyframe's looks survive the JSON round trip");
+    check(!q.enhanced() && !q.sources[0].style.subpixel && a.splat_scale == 1.0f &&
+          a.splat_opacity == 1.0f, "legacy looks retain their original footprint and opacity");
+    auto edited = p;
+    auto& look = edited.keys[2].looks[0].style;
+    look.splat_scale = 2.0f;
+    look.splat_opacity = 0.0f;
+    check(edited.enhanced(), "keyed splat edits alone require an enhanced copy");
+    edited.look_at(0, 1.0, times, a, b, mix);
+    check(a.splat_scale == 1.25f && b.splat_scale == a.splat_scale &&
+          a.splat_opacity == 0.75f && b.splat_opacity == a.splat_opacity,
+          "splat size and opacity interpolate across keys");
+    edited.sources[0].style.subpixel = true;
+    const auto saved = project_from_json(project_to_json(edited));
+    check(saved.library && saved.sources[0].style.subpixel &&
+          saved.keys[2].looks[0].style == look, "subpixel points and splat edits round trip");
     p.keys[1].looks.push_back({3, l.style});
     check(project_from_json(project_to_json(p)).keys[1].looks.empty(),
           "a look for a model the project does not have is dropped on reading");

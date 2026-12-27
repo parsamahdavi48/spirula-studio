@@ -65,6 +65,9 @@ constexpr int kNumPointStyles = 4;
 struct SourceStyle {
     PointStyle point_style = PointStyle::Circle;
     float point_px = 3.0f;              // screen styles, pixels at 1080 lines
+    bool subpixel = false;            // legacy projects keep the one-pixel floor
+    float splat_scale = 1.0f;
+    float splat_opacity = 1.0f;
     float sphere_radius = 0.004f;       // Sphere, fraction of the scene's size
     bool cameras = false;               // a reconstruction's own cameras
     bool shade = true, flat = false, colour = true;   // meshes
@@ -250,7 +253,7 @@ struct RenderProject {
     // opened in, as the viewport shows it.
     double up[3] = {0, 0, 1};
     bool library = false;
-    bool enhanced() const { return timeline.enabled() || library || sources.size() > 4; }
+    bool enhanced() const;
     void assign_source_ids();
     std::vector<Source> sources;        // [0] is the primary model
     std::vector<Shot> shots;            // empty: the primary model throughout

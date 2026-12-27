@@ -318,6 +318,35 @@ SS_MSG(library_add,
     RU("На шкалу"),
     TR("Zaman çizelgesine ekle"));
 
+SS_MSG(splat_size,
+    EN("Splat size"),
+    JA("スプラットサイズ"),
+    ZH_HANS("泼溅大小"),
+    ZH_HANT("潑濺大小"),
+    KO("스플랫 크기"),
+    DE("Splat-Größe"),
+    FR("Taille des splats"),
+    ES("Tamaño de splat"),
+    PT("Tamanho do splat"),
+    IT("Dimensione splat"),
+    NL("Splatgrootte"),
+    RU("Размер сплата"),
+    TR("Splat boyutu"));
+SS_MSG(splat_opacity,
+    EN("Opacity"),
+    JA("不透明度"),
+    ZH_HANS("不透明度"),
+    ZH_HANT("不透明度"),
+    KO("불투명도"),
+    DE("Deckkraft"),
+    FR("Opacité"),
+    ES("Opacidad"),
+    PT("Opacidade"),
+    IT("Opacità"),
+    NL("Dekking"),
+    RU("Непрозрачность"),
+    TR("Opaklık"));
+
 }  // namespace render
 }  // namespace msg
 }  // namespace i18n

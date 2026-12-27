@@ -728,8 +728,14 @@ void FrameRenderer::submit(Pass& p) {
                                     _spec.height);
     q.sh_degree = style.sh_degree;
 
-    const bool effect = l.grow != 1.0f || l.fade_in < 1.0f || l.clip != 0 || l.fx.kind != 0;
-    if (effect && effects_ready(l.source) && s.host) {
+    const float scale = l.grow * style.splat_scale;
+    const float opacity = l.fade_in * style.splat_opacity;
+    const bool effect = scale != 1.0f || opacity < 1.0f || l.clip != 0 || l.fx.kind != 0;
+    const bool styled = style.splat_scale != 1.0f || style.splat_opacity != 1.0f;
+    const bool ready = effect && effects_ready(l.source);
+    if (styled && !ready) return;  // collect() retries once the model is read.
+    if (styled && !s.host) _error = "could not read splat attributes for size and opacity";
+    if (ready && s.host) {
         std::shared_ptr<SplatHost> h = s.host;
         const int slot = s.view.cfg.scene_slot;
         std::shared_ptr<const std::vector<uint8_t>> alive = s.view.alive;
@@ -739,8 +745,8 @@ void FrameRenderer::submit(Pass& p) {
             plane_in(s.view.norm_to_world * s.view.file_to_norm, l.clip_n, l.level, n, d);
             if (l.clip == 2) { for (double& v : n) v = -v; d = -d; }
         }
-        const float log_grow = std::log(std::max(l.grow, 1e-4f));
-        const float fade = std::clamp(l.fade_in, 0.0f, 1.0f);
+        const float log_grow = std::log(std::max(scale, 1e-4f));
+        const float fade = std::clamp(opacity, 0.0f, 1.0f);
         const int clip = l.clip;
         const double band = std::max((double)l.glow, 1e-9);
         const LayerFx fx = l.fx;
@@ -889,6 +895,8 @@ unsigned FrameRenderer::draw_gl_layer(Slot& s, const LayerSpec& l,
     ps.transparent = true;
     ps.point_shape = (int)style.point_style;
     ps.point_px = style.point_px * (float)H / 1080.0f * l.grow;
+    if (!style.subpixel || style.point_style == PointStyle::Sphere)
+        ps.point_px = std::max(ps.point_px, 1.0f);
     ps.point_radius = style.sphere_radius * l.grow;
     const int proj = std::clamp((int)c.lens.projection, 0, kNumProjections - 1);
     ps.tier = proj >= 3 ? 0 : std::clamp(c.lens.tier, 0, 2);
