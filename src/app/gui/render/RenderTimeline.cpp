@@ -54,6 +54,22 @@ float RenderSession::timeline_height() const {
     return ImGui::GetFrameHeightWithSpacing() + px(66.0f) + ImGui::GetStyle().ItemSpacing.y;
 }
 
+void RenderSession::paste_keys(KeyClipboard::Action mode) {
+    const auto result = (_duplicating ? _duplicate : _clipboard).paste(_project, _paste_at, _sel, mode);
+    _paste_conflict = result == KeyClipboard::Result::Conflict;
+    if (_paste_conflict) return;
+    _duplicating = false;
+    if (result == KeyClipboard::Result::MissingSource) {
+        _status = msg::keys_mismatch.get();
+        _status_err = true;
+    }
+    if (result != KeyClipboard::Result::Applied) return;
+    _playing = false;
+    _time = _paste_at;
+    _sel_anchor = (int)(std::find(_sel.begin(), _sel.end(), 1) - _sel.begin());
+    project_changed();
+}
+
 void RenderSession::draw_timeline() {
     if (!_panel || !_have_project) return;
     const ImGuiStyle& st = ImGui::GetStyle();
@@ -338,6 +354,27 @@ void RenderSession::draw_timeline() {
     dl->AddLine(ImVec2(x_of(T), a.y), ImVec2(x_of(T), ruler_y), head, px(3));
     if (edge || _edge_from > 0) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     const bool double_lane = in_lane && ImGui::IsMouseDoubleClicked(0);
+    if (_duplicating && !_paste_conflict) {
+        _paste_at = std::round(t_of(mouse.x) * fps) / fps;
+        for (const auto& key : _duplicate.keys)
+            dl->AddCircle(ImVec2(x_of(_paste_at + key.time), key_y), px(6), head, 12, px(2));
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsMouseClicked(1)) _duplicating = false;
+        else if (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsMouseClicked(0))
+            paste_keys(KeyClipboard::Action::Ask);
+        return;
+    }
+    if (_paste_conflict) {
+        ImGui::OpenPopup("##collision");
+        if (ImGui::BeginPopup("##collision")) {
+            if (ui::Button(msg::overwrite_replace)) paste_keys(KeyClipboard::Action::Replace);
+            if (ui::Button(msg::keys_insert)) paste_keys(KeyClipboard::Action::Insert);
+            if (ui::Button(msg::render_cancel) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+                _paste_conflict = _duplicating = false;
+            if (!_paste_conflict) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        return;
+    }
     if (edge && ImGui::IsItemClicked(0)) {
         _edge_from = T;
     } else if (double_lane) {
@@ -380,6 +417,7 @@ void RenderSession::draw_timeline() {
             _drag_key_from = _project.keys[(size_t)hot].time;
             _time = visits[(size_t)hot];
         } else {
+            _box_keys = std::abs(mouse.y - key_y) < px(10);
             _scrubbing = true;
             _playing = false;
         }
@@ -453,13 +491,21 @@ void RenderSession::draw_timeline() {
         }
         project_changed();
     }
-    if (_scrubbing && active) _time = std::round(t_of(mouse.x) / frame) * frame;
+    if (_box_keys && active && ImGui::IsMouseDragging(0)) {
+        const float start = ImGui::GetIO().MouseClickedPos[0].x;
+        const float left = std::min(start, mouse.x), right = std::max(start, mouse.x);
+        dl->AddRect(ImVec2(left, key_y - px(10)), ImVec2(right, key_y + px(10)), head);
+        _sel.assign(_project.keys.size(), 0);
+        for (size_t i = 0; i < visits.size() && i < _sel.size(); ++i)
+            _sel[i] = x_of(visits[i]) >= left && x_of(visits[i]) <= right;
+    } else if (_scrubbing && active) _time = std::round(t_of(mouse.x) / frame) * frame;
     if (_edge_from > 0 && active && ImGui::IsMouseDragging(0)) {
         const double delta = ImGui::GetMouseDragDelta(0).x * _edge_from * 1.04 / std::max(1.0f, w - 2 * pad);
         _requested_end = std::round((_edge_from + delta) * fps) / fps;
         if (_requested_end >= _edge_from) resize(RenderProject::Resize::Extend);
     }
     if (!active) {
+        _box_keys = false;
         _edge_from = 0;
         _drag_key = -1;
         _drag_shot = -1;
@@ -482,6 +528,13 @@ void RenderSession::draw_timeline() {
             }
             if (ui::MenuItem(msg::key_update)) update_key_from_view(one);
         }
+        if (ui::MenuItem(msg::keys_copy, "Ctrl+C")) _clipboard.copy(_project, _sel);
+        if (ui::MenuItem(msg::keys_cut, "Ctrl+X") && _clipboard.copy(_project, _sel)) delete_selected();
+        if (ui::MenuItem(msg::keys_paste, "Ctrl+V", false, !_clipboard.keys.empty())) {
+            _paste_at = _time;
+            paste_keys(KeyClipboard::Action::Ask);
+        }
+        if (ui::MenuItem(msg::keys_duplicate, "Shift+D")) _duplicating = _duplicate.copy(_project, _sel);
         if (ui::MenuItem(msg::key_delete, "X")) delete_selected();
         ImGui::EndPopup();
     }

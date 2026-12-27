@@ -18,6 +18,7 @@
 #include "app/gui/render/FrameSink.h"
 #include "app/gui/render/LensPresets.h"
 #include "app/gui/render/RenderProject.h"
+#include "app/gui/render/KeyClipboard.h"
 #include "app/gui/render/ThinLens.h"
 #include "app/gui/render/Trajectory.h"
 #include "data/FrustumTemplate.h"
@@ -441,6 +442,10 @@ private:
     // (0..3), in hand.
     double _requested_end = 0, _edge_from = 0, _drag_span = 0;
     bool _resize_warning = false;
+    KeyClipboard _clipboard, _duplicate;
+    double _paste_at = 0;
+    bool _paste_conflict = false, _duplicating = false, _box_keys = false;
+    void paste_keys(KeyClipboard::Action mode);
     struct PathEdit {
         double move[3]{}, degrees[3]{}, scale = 1;
         int pivot = 0;

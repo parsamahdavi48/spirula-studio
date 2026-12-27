@@ -7,6 +7,7 @@
 // and autofocus.
 
 #include "app/gui/render/FlightFit.h"
+#include "app/gui/render/KeyClipboard.h"
 #include "app/gui/render/GifWriter.h"
 #include "app/gui/render/LensPresets.h"
 #include "app/gui/render/Panorama.h"
@@ -358,6 +359,44 @@ void test_json_and_moves() {
         const auto seam = Trajectory(timeline).at(before + 1);
         check(dist3(seam.pos, timeline.keys.front().pos) < 1e-8 && timeline.duration() == before * 2,
               "extending a loop keeps the closing segment in place");
+    }
+
+    {
+        RenderProject original;
+        original.sources.resize(2);
+        original.sources[0].path = "a";
+        original.sources[1].path = "b";
+        original.keys.resize(3);
+        original.keys[0].own_lens = true;
+        original.keys[0].lens.focal = 2;
+        original.keys[1].time = 2;
+        original.keys[1].hold = true;
+        original.keys[1].looks.push_back({1, SourceStyle{}});
+        original.keys[2].time = 5;
+        KeyClipboard clip;
+        using Action = KeyClipboard::Action;
+        using Result = KeyClipboard::Result;
+        std::vector<uint8_t> mask{0, 1, 1};
+        clip.copy(original, mask);
+        RenderProject dest = original;
+        std::swap(dest.sources[0], dest.sources[1]);
+        check(clip.paste(dest, 6, mask, Action::Ask) == Result::Applied && dest.duration() == 9 &&
+              dest.keys[3].hold && !dest.keys[3].own_lens && dest.keys[3].looks[0].source == 0 &&
+              mask == std::vector<uint8_t>({0,0,0,1,1}), "paste remaps looks and preserves spacing and inheritance");
+        const auto old = project_to_json(dest);
+        check(clip.paste(dest, 2, mask, Action::Ask) == Result::Conflict && project_to_json(dest) == old,
+              "collision is atomic before choice");
+        check(clip.paste(dest, 2, mask, Action::Replace) == Result::Applied && dest.keys.size() == 5,
+              "replace only overlapping keys");
+        check(clip.paste(dest, 2, mask, Action::Insert) == Result::Applied && dest.keys.size() == 7 &&
+              dest.keys[3].time > 5, "insert moves later keys");
+        dest.keys.clear();
+        clip.paste(dest, 0, mask, Action::Ask);
+        check(dest.keys.front().own_lens && dest.keys.front().lens.focal == 2,
+              "inherited lens resolved when pasted first");
+        dest.sources.clear();
+        check(clip.paste(dest, 8, mask, Action::Ask) == Result::MissingSource && dest.keys.size() == 2,
+              "missing model leaves paste unapplied");
     }
 
     // A model saved moved gets moved copies beside it; the originals stay.
