@@ -587,7 +587,7 @@ void RenderSession::draw_preview_pane() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 b(a.x + dw, a.y + dh);
     dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 255));
-    if (_frames.texture())
+    if (_frames.texture() && !(streaming() && _pool.waiting))
         dl->AddImage((ImTextureID)(intptr_t)_frames.texture(), a, b, ImVec2(0, 1), ImVec2(1, 0));
     dl->AddRect(a, b, IM_COL32(90, 220, 255, 160));
     const bool hovered = ImGui::IsItemHovered();

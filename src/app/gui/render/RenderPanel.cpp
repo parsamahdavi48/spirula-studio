@@ -15,6 +15,7 @@
 #include "i18n/catalog/EditTransform.h"
 #include "i18n/catalog/Gui.h"
 #include "i18n/catalog/Render.h"
+#include "i18n/catalog/Timeline.h"
 
 #include "imgui.h"
 
@@ -1301,12 +1302,40 @@ void RenderSession::draw_effects_section(float full) {
     int remove = -1;
     const int one = single_selected();
     int view = -1, edit = -1;
+    const bool library_list = _project.sources.size() > 4;
+    static std::string filter;
+    if (library_list) {
+        ImGui::SetNextItemWidth(full);
+        ui::InputTextWithHintRaw("##libraryFilter", spirula::i18n::msg::gui::compare_search_hint, &filter);
+        ImGui::BeginChild("##library", ImVec2(0, px(220)));
+    }
     for (int i = 0; i < (int)_project.sources.size(); i++) {
+        if (library_list && !filter.empty() && source_name(i).find(filter) == std::string::npos) continue;
         ImGui::PushID(i);
         const int r = rt(i);
         if (r < 0) {
-            // Asked for, still being read.
-            ui::TextDisabled(msg::model_opening, {(long long)(i + 1), source_name(i)});
+            if (streaming()) {
+                const auto& model = _project.sources[(size_t)i];
+                std::error_code ec;
+                const bool missing = !fs::exists(fs::u8path(model.path), ec);
+                const bool active = i < (int)_pool.mapping.size() && _pool.mapping[(size_t)i] >= 0;
+                if (missing) ui::TextDisabledWrapped(msg::project_model_missing, {model.path});
+                else {
+                    const auto uses = std::count_if(_project.shots.begin(), _project.shots.end(),
+                        [&](const Shot& shot) { return shot.source == i; });
+                    ui::TextRaw(std::to_string(i + 1) + ". " + source_name(i) + "  ×" + std::to_string(uses));
+                    ui::TextDisabled(active ? msg::model_active : msg::model_unloaded);
+                    ImGui::SameLine();
+                }
+                if (ui::Button(msg::model_relink) && _pick) {
+                    _relink = i;
+                    _pick(Pick::AddModel, fs::u8path(model.path).parent_path().string(), "");
+                }
+                ImGui::SameLine();
+                if (ui::IconButtonRaw("##remove", Icon::Close, ui::Tone::Ghost, px(24))) remove = i;
+            } else {
+                ui::TextDisabled(msg::model_opening, {(long long)(i + 1), source_name(i)});
+            }
             ImGui::PopID();
             continue;
         }
@@ -1432,13 +1461,16 @@ void RenderSession::draw_effects_section(float full) {
         ImGui::Unindent();
         ImGui::PopID();
     }
+    if (library_list) ImGui::EndChild();
     if (remove >= 0) remove_source(remove);
     else if (view >= 0) view_source(view, false);
     else if (edit >= 0) view_source(edit, true);
-    if (ui::IconTextButton(msg::model_add, Icon::Plus) && _pick)
+    if (ui::IconTextButton(msg::model_add, Icon::Plus) && _pick) {
+        _relink = -1;
         _pick(Pick::AddModel,
               _sources.empty() ? std::string()
                                : fs::u8path(_sources[0].path).parent_path().string(), "");
+    }
     ui::help_on_hover(msg::model_add_help);
 
     // Shots: which model is shown from when, how it arrives and how it goes.

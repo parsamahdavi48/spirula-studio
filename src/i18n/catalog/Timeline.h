@@ -202,6 +202,51 @@ SS_MSG(keys_mismatch,
     RU("Нет модели для стиля"),
     TR("Stil için model eksik"));
 
+SS_MSG(model_relink,
+    EN("Relink"),
+    JA("再リンク"),
+    ZH_HANS("重新链接"),
+    ZH_HANT("重新連結"),
+    KO("다시 연결"),
+    DE("Neu verknüpfen"),
+    FR("Relier"),
+    ES("Volver a vincular"),
+    PT("Revincular"),
+    IT("Ricollega"),
+    NL("Opnieuw koppelen"),
+    RU("Перепривязать"),
+    TR("Yeniden bağla"));
+
+SS_MSG(model_unloaded,
+    EN("Unloaded"),
+    JA("未読込"),
+    ZH_HANS("未加载"),
+    ZH_HANT("未載入"),
+    KO("로드 안 됨"),
+    DE("Entladen"),
+    FR("Déchargé"),
+    ES("Sin cargar"),
+    PT("Não carregado"),
+    IT("Non caricato"),
+    NL("Niet geladen"),
+    RU("Не загружено"),
+    TR("Yüklenmedi"));
+
+SS_MSG(model_active,
+    EN("Active"),
+    JA("使用中"),
+    ZH_HANS("活动"),
+    ZH_HANT("使用中"),
+    KO("사용 중"),
+    DE("Aktiv"),
+    FR("Actif"),
+    ES("Activo"),
+    PT("Ativo"),
+    IT("Attivo"),
+    NL("Actief"),
+    RU("Активно"),
+    TR("Etkin"));
+
 }  // namespace render
 }  // namespace msg
 }  // namespace i18n

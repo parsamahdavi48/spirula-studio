@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <unordered_map>
 #include <stdexcept>
 
 namespace fs = std::filesystem;
@@ -620,12 +621,28 @@ void fit_output_path(Output& o) {
 // JSON
 // ===========================================================================
 
+void RenderProject::assign_source_ids() {
+    std::unordered_map<int, bool> used;
+    for (const auto& s : sources)
+        if (s.id && !used.emplace(s.id, true).second) throw std::runtime_error("duplicate model ID");
+    int next = 1;
+    for (auto& s : sources) if (!s.id) {
+        while (used.count(next)) ++next;
+        s.id = next++;
+    }
+}
+
 std::string project_to_json(const RenderProject& p) {
+    if (p.enhanced() && std::any_of(p.sources.begin(), p.sources.end(), [](const Source& s) { return !s.id; })) {
+        auto copy = p;
+        copy.assign_source_ids();
+        return project_to_json(copy);
+    }
     JsonWriter w;
     w.object();
     w.field("format", kFormat);
-    w.field("version", p.timeline.enabled() ? 2 : kVersion);
-    if (p.timeline.enabled()) {
+    w.field("version", p.enhanced() ? 2 : kVersion);
+    if (p.enhanced()) {
         w.key("timeline").object();
         w.key("length").raw(json_number_exact(p.timeline.length));
         w.key("fps").raw(json_number_exact(p.timeline.fps));
@@ -689,6 +706,7 @@ std::string project_to_json(const RenderProject& p) {
     for (const Source& s : p.sources) {
         w.object();
         w.field("path", s.path);
+        if (p.enhanced()) w.field("id", s.id);
         w.key("style");
         write_style(w, s.style);
         w.end();
@@ -700,6 +718,8 @@ std::string project_to_json(const RenderProject& p) {
         w.object();
         w.key("start").raw(json_number_exact(s.start));
         w.field("source", s.source);
+        if (p.enhanced() && s.source >= 0 && s.source < (int)p.sources.size())
+            w.field("source_id", p.sources[(size_t)s.source].id);
         w.field("transition", kTransitionNames[(int)s.transition]);
         w.key("duration").raw(json_number_exact(s.duration));
         write_vecf(w, "params", s.param, 2);
@@ -741,6 +761,8 @@ std::string project_to_json(const RenderProject& p) {
             for (const KeyLook& l : k.looks) {
                 w.object();
                 w.field("source", l.source);
+                if (p.enhanced() && l.source >= 0 && l.source < (int)p.sources.size())
+                    w.field("source_id", p.sources[(size_t)l.source].id);
                 w.key("style");
                 write_style(w, l.style);
                 w.end();
@@ -805,6 +827,7 @@ RenderProject project_from_json(const std::string& text) {
     };
     RenderProject p;
     if (version == 2) {
+        p.library = true;
         const auto* time = root.find("timeline");
         if (!time || !time->is_object()) throw std::runtime_error("missing timeline");
         auto& t = p.timeline;
@@ -888,16 +911,37 @@ RenderProject project_from_json(const std::string& text) {
         for (const JsonValue& o : a->arr) {
             Source s;
             s.path = get_str(o, "path");
+            if (version == 2 && o.has("id")) {
+                const double id = get_num(o, "id", 0);
+                if (id < 1 || id > 2147483647 || id != std::floor(id))
+                    throw std::runtime_error("invalid model ID");
+                s.id = (int)id;
+            }
             if (const JsonValue* st = o.find("style"); st && st->is_object())
                 s.style = read_style(*st);
             p.sources.push_back(std::move(s));
         }
     }
+    p.assign_source_ids();
+    std::unordered_map<int, int> by_id;
+    for (int i = 0; i < (int)p.sources.size(); ++i) by_id[p.sources[(size_t)i].id] = i;
+    auto source_index = [&](const JsonValue& item, int fallback) {
+        if (version == 2 && item.has("source_id")) {
+            const double id = get_num(item, "source_id", 0);
+            if (id < 1 || id > 2147483647 || id != std::floor(id) || !by_id.count((int)id))
+                throw std::runtime_error("unknown model ID");
+            return by_id.at((int)id);
+        }
+        const double index = get_num(item, "source", fallback);
+        if (index < -1 || index > 2147483647 || index != std::floor(index))
+            throw std::runtime_error("invalid model reference");
+        return (int)index;
+    };
     if (const JsonValue* a = root.find("shots"); a && a->is_array()) {
         for (const JsonValue& o : a->arr) {
             Shot s;
             s.start = std::max(0.0, get_num(o, "start", 0.0));
-            s.source = std::max(-1, (int)get_num(o, "source", 0));
+            s.source = source_index(o, 0);
             // Files from before the dips and wipes each became one with a
             // setting: their colour and direction carry over.
             const std::string tr = get_str(o, "transition");
@@ -958,7 +1002,7 @@ RenderProject project_from_json(const std::string& text) {
             if (const JsonValue* ls = o.find("looks"); ls && ls->is_array()) {
                 for (const JsonValue& lo : ls->arr) {
                     const JsonValue* st = lo.find("style");
-                    const int src = (int)get_num(lo, "source", -1);
+                    const int src = source_index(lo, -1);
                     if (src < 0 || src >= (int)p.sources.size() || !st || !st->is_object()) continue;
                     k.looks.push_back({src, read_style(*st)});
                 }
@@ -1003,8 +1047,8 @@ void save_project(const RenderProject& p, const std::string& path) {
     if (fs::exists(target)) {
         bool needs_copy = false;
         const auto previous = load_project(path, &needs_copy);
-        if (p.timeline.enabled() && !previous.timeline.enabled())
-            throw std::runtime_error("enhanced timeline requires Save As to a new file");
+        if (p.enhanced() && !previous.library)
+            throw std::runtime_error("enhanced project requires Save As to a new file");
         if (needs_copy)
             throw std::runtime_error("unrecognized fields would be lost. Use Save As with a new name");
     }

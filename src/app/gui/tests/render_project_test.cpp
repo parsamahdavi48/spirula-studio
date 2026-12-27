@@ -399,6 +399,32 @@ void test_json_and_moves() {
               "missing model leaves paste unapplied");
     }
 
+    {
+        RenderProject library;
+        library.library = true;
+        library.sources.resize(100);
+        library.assign_source_ids();
+        library.shots.resize(1);
+        library.shots.front().source = 99;
+        library.keys.resize(1);
+        library.keys.front().looks.push_back({99, SourceStyle{}});
+        const int id = library.sources.back().id;
+        library.sources.back().path = "replacement.ply";
+        auto json = project_to_json(library);
+        const auto restored = project_from_json(json);
+        check(restored.sources.size() == 100 && restored.sources.back().id == id &&
+              restored.shots.front().source == 99 && restored.keys.front().looks.front().source == 99,
+              "stable library identities survive relinking and round trip");
+        auto pos = json.find("\"source\": 99");
+        if (pos != std::string::npos) json.replace(pos, 12, "\"source\": 11");
+        check(pos != std::string::npos && project_from_json(json).shots.front().source == 99,
+              "stable ID takes priority over legacy position");
+        library.sources.back().id = library.sources.front().id;
+        bool duplicate = false;
+        try { project_from_json(project_to_json(library)); } catch (const std::exception&) { duplicate = true; }
+        check(duplicate, "duplicate model identity rejected");
+    }
+
     // A model saved moved gets moved copies beside it; the originals stay.
     const fs::path dir = fs::temp_directory_path() / "spirula_render_project_test";
     fs::remove_all(dir);

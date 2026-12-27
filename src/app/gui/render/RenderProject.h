@@ -165,6 +165,7 @@ ShotMix shot_mix(const std::vector<Shot>& shots, double t, double end);
 struct Source {
     std::string path;                   // what was opened, as the viewer took it
     SourceStyle style;
+    int id = 0;
 };
 
 enum class OutputKind { Photo = 0, Video, Frames };
@@ -248,6 +249,9 @@ struct RenderProject {
     // Which way is up, for an aimed key: +Z of the frame the model was
     // opened in, as the viewport shows it.
     double up[3] = {0, 0, 1};
+    bool library = false;
+    bool enhanced() const { return timeline.enabled() || library || sources.size() > 4; }
+    void assign_source_ids();
     std::vector<Source> sources;        // [0] is the primary model
     std::vector<Shot> shots;            // empty: the primary model throughout
     // A loop's end, back at the first key; 0 = one average key spacing on.

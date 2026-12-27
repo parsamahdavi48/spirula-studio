@@ -97,7 +97,7 @@ void CompareView::take_engine() {
 }
 
 int CompareView::claim_slot() {
-    for (int i = 0; i < kMaxEngineScenes; i++)
+    for (int i = 0; i < kMaxEngineScenes - 2; i++)
         if (!(_slots_used & (1u << i))) {
             _slots_used |= 1u << i;
             return i;
@@ -651,6 +651,7 @@ CompareView::Sidebar CompareView::sidebar() const {
 }
 
 void CompareView::begin_render(int index) {
+    _render.set_render_engine(&_engine_mutex);
     _render.set_switch_to_edit([this] {
         if (_render_index >= 0) begin_edit(_render_index);
     });
