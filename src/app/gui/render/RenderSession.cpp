@@ -14,6 +14,7 @@
 #include "data/CameraMath.h"
 #include "data/FrustumSize.h"
 #include "i18n/catalog/Render.h"
+#include "i18n/catalog/Gui.h"
 
 #include "imgui.h"
 
@@ -1975,8 +1976,9 @@ void RenderSession::draw_viewport_overlay(const ViewportOverlay& v) {
         dl->AddImage((ImTextureID)(intptr_t)_frames.texture(), a, b, ImVec2(0, 1), ImVec2(1, 0));
         dl->AddRect(ImVec2(a.x - 2, a.y - 2), ImVec2(b.x + 2, b.y + 2), kHeadCol, 0.0f, 0,
                     px(1.5f));
-        if (_solo >= 0) {
-            const auto name = source_name(_solo);
+        if (_solo >= 0 || (streaming() && _pool.waiting)) {
+            const std::string name = streaming() && _pool.waiting
+                ? spirula::i18n::msg::gui::viewer_loading.get() : source_name(_solo);
             const float label = ImGui::GetTextLineHeight() + px(6);
             dl->AddRectFilled(a, ImVec2(b.x, a.y + label), IM_COL32(0, 0, 0, 180));
             dl->PushClipRect(a, b, true);
@@ -2249,7 +2251,14 @@ void RenderSession::poll() {
     if (_playing) {
         const double T = _project.range_end(true);
         const double first = _project.range_start(true);
-        _time = _play_from + (now_s() - _play_clock);
+        // Loading a large source must not consume the shot's screen time.
+        if (streaming() && _pool.waiting) {
+            _play_clock = now_s();
+            _play_from = _time;
+            if (_status_err) _playing = false;
+        } else {
+            _time = _play_from + (now_s() - _play_clock);
+        }
         if (_time >= T) {
             if (_loop && T > first) {
                 _play_from = first;

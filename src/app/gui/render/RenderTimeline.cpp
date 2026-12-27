@@ -594,8 +594,15 @@ void RenderSession::draw_preview_pane() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 b(a.x + dw, a.y + dh);
     dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 255));
-    if (_frames.texture() && !(streaming() && _pool.waiting))
+    if (_frames.texture())
         dl->AddImage((ImTextureID)(intptr_t)_frames.texture(), a, b, ImVec2(0, 1), ImVec2(1, 0));
+    if (streaming() && _pool.waiting) {
+        dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 155));
+        const char* label = _status_err ? msg::model_unloaded.get() : gmsg::viewer_loading.get();
+        const ImVec2 size = ImGui::CalcTextSize(label);
+        dl->AddText(ImVec2(a.x + (dw - size.x) * 0.5f, a.y + (dh - size.y) * 0.5f),
+                    IM_COL32_WHITE, label);
+    }
     dl->AddRect(a, b, IM_COL32(90, 220, 255, 160));
     const bool hovered = ImGui::IsItemHovered();
     const bool active = ImGui::IsItemActive();
