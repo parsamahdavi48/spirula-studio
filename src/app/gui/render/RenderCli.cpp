@@ -355,7 +355,9 @@ int run(const Options& opt) {
         std::vector<int> rt;
         for (auto& v : models.viewers) {
             rt.push_back((int)views.size());
-            views.push_back(source_view_of(*v));
+            auto view = source_view_of(*v);
+            view.norm_to_world = p.sources[views.size()].placement * view.norm_to_world;
+            views.push_back(std::move(view));
         }
         fr.set_sources(views);
         // Effects that rewrite splats need them read first.

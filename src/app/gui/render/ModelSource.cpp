@@ -152,6 +152,11 @@ bool ModelPool::prepare(const RenderProject& project, double time, FrameRenderer
         view.key = keys[i] + "#" + std::to_string(project.sources[(size_t)required[i]].id);
         views.push_back(std::move(view));
     }
+    for (size_t i = 0; i < mapping.size(); ++i) {
+        if (mapping[i] < 0 || project.sources[i].placement.is_identity()) continue;
+        auto& view = views[(size_t)mapping[i]];
+        view.norm_to_world = project.sources[i].placement * view.norm_to_world;
+    }
     renderer.set_sources(views);
     for (int index : mapping)
         if (index >= 0 && !renderer.effects_ready(index)) return false;

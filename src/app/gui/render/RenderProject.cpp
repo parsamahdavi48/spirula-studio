@@ -9,6 +9,7 @@
 #include "data/JsonWrite.h"
 
 #include <algorithm>
+#include <limits>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -164,11 +165,15 @@ void write_style(JsonWriter& w, const SourceStyle& y) {
 SourceStyle read_style(const JsonValue& o) {
     SourceStyle y;
     y.point_style = (PointStyle)name_index(kPointStyleNames, get_str(o, "points"), 1);
-    y.point_px = (float)std::clamp(get_num(o, "point_px", 3.0), 0.5, 64.0);
-    y.sphere_radius = (float)std::clamp(get_num(o, "sphere_radius", 0.004), 1e-6, 1.0);
+    auto nonnegative = [&](const char* key, double fallback) {
+        return (float)std::clamp(get_num(o, key, fallback), 0.0,
+                                 (double)std::numeric_limits<float>::max());
+    };
+    y.point_px = nonnegative("point_px", 3.0);
+    y.sphere_radius = nonnegative("sphere_radius", 0.004);
     y.subpixel = get_bool(o, "subpixel", false);
-    y.splat_scale = (float)std::clamp(get_num(o, "splat_scale", 1.0), 0.01, 4.0);
-    y.splat_opacity = (float)std::clamp(get_num(o, "splat_opacity", 1.0), 0.0, 1.0);
+    y.splat_scale = nonnegative("splat_scale", 1.0);
+    y.splat_opacity = nonnegative("splat_opacity", 1.0);
     y.cameras = get_bool(o, "cameras", false);
     y.shade = get_bool(o, "shade", true);
     y.flat = get_bool(o, "flat", false);
@@ -646,10 +651,11 @@ void RenderProject::assign_source_ids() {
 bool RenderProject::enhanced() const {
     if (timeline.enabled() || library || sources.size() > 4) return true;
     auto changed = [](const SourceStyle& s) {
-        return s.subpixel || s.splat_scale != 1.0f || s.splat_opacity != 1.0f;
+        return s.subpixel || s.sphere_radius < 1e-6f || s.sphere_radius > 1.0f ||
+               s.point_px < 0.5f || s.point_px > 64.0f || s.splat_scale != 1.0f || s.splat_opacity != 1.0f;
     };
     for (const auto& source : sources)
-        if (changed(source.style)) return true;
+        if (changed(source.style) || !source.placement.is_identity()) return true;
     for (const auto& key : keys)
         for (const auto& look : key.looks)
             if (changed(look.style)) return true;
@@ -732,6 +738,11 @@ std::string project_to_json(const RenderProject& p) {
         w.object();
         w.field("path", s.path);
         if (enhanced) w.field("id", s.id);
+        if (!s.placement.is_identity()) {
+            double matrix[12];
+            s.placement.to_3x4(matrix);
+            write_vec(w, "workspace_transform", matrix, 12);
+        }
         w.key("style");
         write_style(w, s.style);
         w.end();
@@ -941,6 +952,12 @@ RenderProject project_from_json(const std::string& text) {
                 if (id < 1 || id > 2147483647 || id != std::floor(id))
                     throw std::runtime_error("invalid model ID");
                 s.id = (int)id;
+            }
+            if (version == 2 && o.has("workspace_transform")) {
+                double matrix[12]{};
+                if (!read_vec(o, "workspace_transform", matrix, 12))
+                    throw std::runtime_error("invalid workspace transform");
+                s.placement = spirula::Sim3::from_3x4(matrix);
             }
             if (const JsonValue* st = o.find("style"); st && st->is_object())
                 s.style = read_style(*st);

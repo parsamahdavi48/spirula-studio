@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 
 namespace fs = std::filesystem;
 namespace msg = spirula::i18n::msg::render;
@@ -1019,7 +1020,14 @@ bool RenderSession::precision_field(double& value, double fps, double low, doubl
     const bool outside = !_precision_focus && !ImGui::IsItemHovered() && ImGui::IsMouseClicked(0);
     _precision_focus = false;
     double parsed = 0;
-    const bool valid = parse_transition_value(_precision_text, fps, low, high, parsed);
+    std::string entry = _precision_text;
+    if (high == (double)std::numeric_limits<float>::max()) {
+        if (!entry.empty() && entry.back() == '%') entry.pop_back();
+        else if (entry.size() >= 2 && entry.compare(entry.size() - 2, 2, "px") == 0)
+            entry.resize(entry.size() - 2);
+        while (!entry.empty() && entry.back() == ' ') entry.pop_back();
+    }
+    const bool valid = parse_transition_value(entry, fps, low, high, parsed);
     if (!valid) {
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         ImGui::GetWindowDrawList()->AddRect(a, b, IM_COL32(255, 100, 90, 255));
@@ -1352,16 +1360,29 @@ void RenderSession::draw_effects_section(float full) {
             if (missing) ui::TextDisabledWrapped(msg::project_model_missing, {model.path});
             else {
                 ImGui::BeginDisabled(_project.keys.empty());
-                if (ui::Button(_solo == i ? msg::library_back : msg::model_view))
-                    solo_model(_solo == i ? -1 : i);
+                const bool shown = _solo == i && !_solo_edit;
+                if (ui::Button(shown ? msg::library_back : msg::model_view))
+                    solo_model(shown ? -1 : i);
                 ImGui::SameLine();
-                if (ui::Button(msg::model_edit)) solo_model(i, _solo != i || !_solo_edit);
+                const bool editing = _solo == i && _solo_edit;
+                if (ui::Button(editing ? msg::library_back : msg::model_edit)) {
+                    solo_model(editing ? -1 : i, !editing);
+                }
                 ImGui::EndDisabled();
                 const Msg& action = occupied ? msg::library_use : msg::library_add;
                 const float width = ImGui::CalcTextSize(action.get()).x + 2 * st.FramePadding.x;
                 if (ImGui::GetItemRectMax().x + st.ItemSpacing.x + width <=
                     ImGui::GetCursorScreenPos().x + available) ImGui::SameLine();
-                if (ui::Button(action)) add_source = i;
+                const bool fit = _solo == i && (!_solo_edit || _workspace_ready) && !uses &&
+                                 r < 0 && !_project.keys.empty();
+                ImGui::BeginDisabled(fit && _use_workspace && !_workspace_ready);
+                if (ui::Button(action)) {
+                    add_source = i;
+                    if (fit && _use_workspace) _project.sources[(size_t)i].placement = _workspace_placement;
+                    _preview_mode = PreviewMode::Through;
+                }
+                ImGui::EndDisabled();
+                if (fit && ui::Checkbox(msg::workspace_fit, &_use_workspace)) _preview_key.clear();
             }
             if (r < 0) {
                 if (ui::Button(msg::model_relink) && _pick) {
@@ -1464,6 +1485,16 @@ void RenderSession::draw_effects_section(float full) {
             ui::TextDisabledWrapped(msg::look_from_start);
         }
         SourceStyle& y = *yp;
+        // The drag range stays useful at ordinary sizes. Type larger values directly.
+        auto property = [&](const char* id, float& field, float unit, float top,
+                            const char* fmt, double reset) {
+            double value = (double)field * unit;
+            const double limit = (double)std::numeric_limits<float>::max();
+            if (!transition_slider(id, value, 0.0f, top, fmt, reset, 0, limit, 0)) return false;
+            field = (float)(value / unit);
+            project_changed();
+            return true;
+        };
         if (look->kind == SourceView::Points) {
             int ps = (int)y.point_style;
             ImGui::SetNextItemWidth(w);
@@ -1475,13 +1506,9 @@ void RenderSession::draw_effects_section(float full) {
             ImGui::SetNextItemWidth(w);
             ::gui::form_label(msg::point_size.get());
             if (y.point_style == PointStyle::Sphere) {
-                if (ui::SliderFloatRaw("##pr", &y.sphere_radius, 0.0005f, 0.05f, "%.4f",
-                                       ImGuiSliderFlags_Logarithmic))
-                    project_changed();
-            } else if (ui::SliderFloatRaw("##px", &y.point_px, 1.0f, 24.0f, "%.1f px",
-                                          ImGuiSliderFlags_AlwaysClamp)) {
+                property("##pr", y.sphere_radius, 1, 0.05f, "%.5g", 0.004);
+            } else if (property("##px", y.point_px, 1, 24, "%.5g px", 3)) {
                 y.subpixel = true;
-                project_changed();
             }
             ui::help_on_hover(msg::point_size_help);
             if (ui::Checkbox(msg::point_cameras, &y.cameras)) project_changed();
@@ -1492,22 +1519,12 @@ void RenderSession::draw_effects_section(float full) {
             ImGui::SameLine();
             if (ui::Checkbox(msg::mesh_colour, &y.colour)) project_changed();
         } else {
-            float size = y.splat_scale * 100.0f;
             ImGui::SetNextItemWidth(w);
             ::gui::form_label(msg::splat_size.get());
-            if (ui::SliderFloatRaw("##splatSize", &size, 1.0f, 400.0f, "%.0f%%",
-                                   ImGuiSliderFlags_AlwaysClamp)) {
-                y.splat_scale = size / 100.0f;
-                project_changed();
-            }
-            float opacity = y.splat_opacity * 100.0f;
+            property("##splatSize", y.splat_scale, 100, 400, "%.5g%%", 100);
             ImGui::SetNextItemWidth(w);
             ::gui::form_label(msg::splat_opacity.get());
-            if (ui::SliderFloatRaw("##splatOpacity", &opacity, 0.0f, 100.0f, "%.0f%%",
-                                   ImGuiSliderFlags_AlwaysClamp)) {
-                y.splat_opacity = opacity / 100.0f;
-                project_changed();
-            }
+            property("##splatOpacity", y.splat_opacity, 100, 100, "%.5g%%", 100);
             // What it is rendered as: the viewport's choice unless set here.
             // Automatic unless one is chosen; only that choice is a word, the
             // rest are identifiers.
@@ -1528,11 +1545,13 @@ void RenderSession::draw_effects_section(float full) {
             }
             ui::help_on_hover(msg::model_primitive_help);
             if (look->sh_max > 0) {
-                int sh = y.sh_degree < 0 ? look->sh_max : y.sh_degree;
+                double sh = y.sh_degree < 0 ? look->sh_max : y.sh_degree;
                 ImGui::SetNextItemWidth(w);
                 ::gui::form_label(spirula::i18n::msg::gui::viewport_sh_degree.get());
-                if (ui::SliderIntRaw("##sh", &sh, 0, look->sh_max, "SH %d")) {
-                    y.sh_degree = sh == look->sh_max ? -1 : sh;
+                if (transition_slider("##sh", sh, 0, (float)look->sh_max, "SH %.0f",
+                                      look->sh_max, 0, look->sh_max, 0)) {
+                    const int degree = (int)std::round(sh);
+                    y.sh_degree = degree == look->sh_max ? -1 : degree;
                     project_changed();
                 }
                 ui::help_on_hover(spirula::i18n::msg::gui::viewport_sh_degree_help);
@@ -1584,6 +1603,10 @@ void RenderSession::draw_effects_section(float full) {
             for (int j = 0; j < (int)names.size(); j++) {
                 ImGui::PushID(j);
                 if (ui::SelectableRaw(names[(size_t)j], j == src)) {
+                    if (_solo == j - 1 && _solo >= 0 && _workspace_ready && _use_workspace &&
+                        rt(_solo) < 0 && std::none_of(_project.shots.begin(), _project.shots.end(),
+                            [&](const Shot& shot) { return shot.source == _solo; }))
+                        _project.sources[(size_t)_solo].placement = _workspace_placement;
                     solo_model(-1);
                     s.source = j - 1;
                     project_changed();
@@ -1714,7 +1737,7 @@ void RenderSession::draw_effects_section(float full) {
         Shot s;
         s.start = _time;
         s.source = add_source >= 0 ? add_source : (_project.shots.empty() ? 0 : _project.shots.back().source);
-        s.transition = Transition::Crossfade;
+        s.transition = add_source >= 0 ? Transition::Cut : Transition::Crossfade;
         shot_defaults(s);
         if (_project.shots.empty() && _time > 0.0) _project.shots.push_back(Shot{});
         _project.shots.push_back(s);

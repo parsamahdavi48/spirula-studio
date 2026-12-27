@@ -169,6 +169,7 @@ struct Source {
     std::string path;                   // what was opened, as the viewer took it
     SourceStyle style;
     int id = 0;
+    spirula::Sim3 placement{};          // file into project, from the workspace view
 };
 
 enum class OutputKind { Photo = 0, Video, Frames };

@@ -116,6 +116,11 @@ public:
     // The camera's own view, in the pane's space or on its own.
     enum class PreviewMode { Corner = 0, Beside, Through };
     PreviewMode preview_mode() const { return _preview_mode; }
+    void workspace_view(ViewportPanel& panel, const spirula::Sim3& file_to_view);
+    std::string workspace_path() const {
+        if (_solo_edit || _solo < 0 || _solo >= (int)_project.sources.size()) return {};
+        return _project.sources[(size_t)_solo].path;
+    }
     // Side by side: the camera's share of the width, which a splitter drags.
     float& beside_share() { return _beside_share; }
     void draw_preview_pane();
@@ -391,6 +396,9 @@ private:
     float _pip_pane_w = 0.0f;
     bool over_pip() const;
     std::string _preview_key;
+    spirula::Sim3 _workspace_placement;
+    bool _workspace_ready = false;
+    bool _use_workspace = true;
     int _solo = -1;
     bool _solo_edit = false;
     double _solo_time = 0.0;

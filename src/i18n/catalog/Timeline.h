@@ -347,6 +347,21 @@ SS_MSG(splat_opacity,
     RU("Непрозрачность"),
     TR("Opaklık"));
 
+SS_MSG(workspace_fit,
+    EN("Use this view"),
+    JA("この視点を使用"),
+    ZH_HANS("使用此视角"),
+    ZH_HANT("使用此視角"),
+    KO("이 뷰 사용"),
+    DE("Diese Ansicht verwenden"),
+    FR("Utiliser cette vue"),
+    ES("Usar esta vista"),
+    PT("Usar esta vista"),
+    IT("Usa questa vista"),
+    NL("Deze weergave gebruiken"),
+    RU("Использовать этот вид"),
+    TR("Bu görünümü kullan"));
+
 }  // namespace render
 }  // namespace msg
 }  // namespace i18n

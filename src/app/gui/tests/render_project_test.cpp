@@ -743,6 +743,26 @@ void test_looks() {
     const auto saved = project_from_json(project_to_json(edited));
     check(saved.library && saved.sources[0].style.subpixel &&
           saved.keys[2].looks[0].style == look, "subpixel points and splat edits round trip");
+    auto placed = p;
+    placed.sources[0].placement.s = 0.25;
+    placed.sources[0].placement.t[2] = 17.5;
+    const auto moved = project_from_json(project_to_json(placed));
+    check(moved.library && moved.sources[0].placement.s == 0.25 &&
+          moved.sources[0].placement.t[2] == 17.5 && moved.keys[1].pos[0] == p.keys[1].pos[0],
+          "workspace framing survives save without moving camera keys");
+    auto& style = placed.sources[0].style;
+    style.splat_scale = 0;
+    style.splat_opacity = 1.5f;
+    style.point_px = 85.125f;
+    style.sphere_radius = 0;
+    check(project_from_json(project_to_json(placed)).sources[0].style == style,
+          "typed zero and above-slider model properties survive save");
+    style.splat_scale = 12.125f;
+    style.point_px = 0;
+    style.sphere_radius = 2;
+    style.splat_opacity = 0;
+    check(project_from_json(project_to_json(placed)).sources[0].style == style,
+          "zero point size and above-slider splat size survive save");
     p.keys[1].looks.push_back({3, l.style});
     check(project_from_json(project_to_json(p)).keys[1].looks.empty(),
           "a look for a model the project does not have is dropped on reading");

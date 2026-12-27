@@ -123,6 +123,7 @@ void RenderSession::close(bool switching) {
             }
         }
     }
+    solo_model(-1);
     _playing = false;
     stop_flight(false);
     _xform.cancel();
@@ -616,6 +617,7 @@ void RenderSession::picked(Pick kind, const std::string& path) {
             project_changed();
             break;
         case Pick::AddModel:
+            solo_model(-1);
             if (_relink >= 0 && _relink < (int)_project.sources.size() && rt(_relink) < 0) {
                 _project.sources[(size_t)_relink].path = path;
             } else {
@@ -2086,7 +2088,35 @@ void RenderSession::preview_size(float box_w, float box_h, int& W, int& H) const
     H = std::max(18, (int)std::lround(h));
 }
 
+void RenderSession::workspace_view(ViewportPanel& panel, const Sim3& file_to_view) {
+    if (_project.keys.empty() || _solo < 0 || _solo_edit) return;
+    float pose[12], target[3], base[12];
+    const CameraState camera = trajectory().at(_time);
+    panel.nav_pose(pose, target);
+    if (!_workspace_ready && camera.lens.projection == Projection::Perspective) {
+        const float fov = (float)lens_fov(camera.lens);
+        // Keep the native fit when the project uses a narrower lens.
+        const double ratio = std::tan(panel.view_fov() * kPi / 360.0) /
+                             std::tan(std::clamp(fov, 1.0f, 179.0f) * kPi / 360.0);
+        for (int i = 0; i < 3; ++i)
+            pose[i * 4 + 3] = target[i] + (float)ratio * (pose[i * 4 + 3] - target[i]);
+        panel.set_nav_pose(pose, target);
+        panel.set_view_lens((int)camera.lens.projection, fov);
+    }
+    panel.base_transform(base);
+    double shot[12];
+    camera.c2w(shot);
+    // Match the inspected pose at the playhead without moving any camera key.
+    _workspace_placement = Sim3::from_3x4(shot) * Sim3::from_3x4(pose).inverse() *
+                           Sim3::from_3x4(base) * file_to_view;
+    _workspace_ready = true;
+}
+
 void RenderSession::solo_model(int index, bool edit) {
+    if (index != _solo || !edit) {
+        _workspace_ready = false;
+        _use_workspace = true;
+    }
     if (index >= 0) _playing = false;
     _solo = index;
     _solo_edit = edit;
@@ -2097,7 +2127,8 @@ void RenderSession::solo_model(int index, bool edit) {
 void RenderSession::request_preview() {
     if (!_have_project || _project.keys.empty() || exporting()) return;
     if (_frames.busy() && !_frames.shown()) return;
-    if (_solo >= 0 && (_time != _solo_time || _solo >= (int)_project.sources.size() || !streaming()))
+    if (_solo >= 0 && ((_solo_edit && _time != _solo_time) ||
+                       _solo >= (int)_project.sources.size() || !streaming()))
         solo_model(-1);
     int W = _preview_w, H = _preview_h;
     if (W <= 0 || H <= 0) preview_size(px(420.0f), px(240.0f), W, H);
@@ -2111,10 +2142,14 @@ void RenderSession::request_preview() {
     if (_solo >= 0 && key == _preview_key) return;
     // Preview only. Keep the timeline, history and export on the real project.
     std::optional<RenderProject> solo;
-    if (_solo >= 0) {
+    if (_solo >= 0 && _solo_edit) {
         solo = _project;
         solo->shots.assign(1, Shot{});
         solo->shots.front().source = _solo;
+        if (_workspace_ready && _use_workspace && rt(_solo) < 0 &&
+            std::none_of(_project.shots.begin(), _project.shots.end(),
+                         [&](const Shot& sh) { return sh.source == _solo; }))
+            solo->sources[(size_t)_solo].placement = _workspace_placement;
     }
     const auto& preview = solo ? *solo : _project;
     if (streaming()) {

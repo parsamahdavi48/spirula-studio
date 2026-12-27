@@ -196,7 +196,7 @@ void main() {
         if (shape != 0 && r2 > 1.0) discard;
         // A transition's opacity: a soft point fades, a hard one is there
         // or not, each at its own moment.
-        if (v_fxa <= 0.0 || (shape != 2 && v_fxa < v_fxr)) discard;
+        if (v_col.a <= 0.0 || v_fxa <= 0.0 || (shape != 2 && v_fxa < v_fxr)) discard;
         vec3 col = clip_colour(v_col.rgb, v_world);
         if (shape == 2) {
             // Premultiplied, for the blend the cloud is drawn with.

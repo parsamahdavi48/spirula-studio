@@ -186,7 +186,8 @@ void RenderSession::draw_timeline() {
     for (int i = 0; i < 3; i++) {
         if (i) ImGui::SameLine();
         const bool on = (int)_preview_mode == i;
-        if (ui::KeyButton(*modes[i], 0.0f, nullptr, on) && !on) {
+        if (ui::KeyButton(*modes[i], 0.0f, nullptr, on) && (!on || (_solo >= 0 && !_solo_edit))) {
+            if (!_solo_edit) solo_model(-1);
             _preview_mode = (PreviewMode)i;
             _preview_key.clear();
         }
