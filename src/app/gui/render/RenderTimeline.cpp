@@ -116,24 +116,30 @@ void RenderSession::draw_timeline() {
         project_changed();
         return true;
     };
-    ui::ButtonRaw(now);
-    if (ImGui::IsItemHovered() && (ImGui::IsMouseDoubleClicked(0) || ImGui::IsMouseClicked(1))) {
+    if (ui::ButtonRaw(now) || ImGui::IsItemClicked(1)) {
         _requested_end = T;
         _resize_warning = false;
+        begin_precision(ImGui::GetID("##durationEdit"), T);
+        _precision_id = 0;
         ImGui::OpenPopup("##duration");
     }
     if (ImGui::BeginPopup("##duration")) {
         ui::Text(msg::tl_length);
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(px(180));
-        ui::InputDoubleRaw("##seconds", &_requested_end, 0, 0, "%.10g");
-        if (ui::Button(msg::tl_length) || ImGui::IsKeyPressed(ImGuiKey_Enter)) {
+        const bool enter = ui::InputTextRaw("##seconds", &_precision_text,
+            ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
+        const bool valid = parse_transition_value(_precision_text, fps, 0, 86400, _requested_end)
+                        && _requested_end > 0;
+        ImGui::BeginDisabled(!valid);
+        if (ui::Button(msg::tl_length) || (enter && valid)) {
             if (resize(RenderProject::Resize::Extend)) ImGui::CloseCurrentPopup();
             else _resize_warning = true;
         }
         ImGui::SameLine();
         if (ui::Button(msg::tl_retime) && resize(RenderProject::Resize::Retime)) ImGui::CloseCurrentPopup();
-        if (_resize_warning && _requested_end < T) {
+        ImGui::EndDisabled();
+        if (valid && _resize_warning && _requested_end < T) {
             if (ui::Button(msg::tl_trim) && resize(RenderProject::Resize::Trim)) ImGui::CloseCurrentPopup();
             ImGui::SameLine();
             if (ui::Button(msg::render_cancel)) ImGui::CloseCurrentPopup();

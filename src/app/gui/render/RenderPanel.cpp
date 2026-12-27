@@ -1047,18 +1047,36 @@ bool RenderSession::transition_slider(const char* id, double& value, float lo, f
         ImGui::PopID();
         return changed;
     }
-    float current = (float)value;
+    // Keep the first click visible while a second click can still open precision entry.
+    auto& state = *ImGui::GetStateStorage();
+    ImGui::PushID(id);
+    const auto pending = ImGui::GetID("##pending");
+    const auto candidate = ImGui::GetID("##candidate");
+    ImGui::PopID();
+    const float until = state.GetFloat(pending, -1);
+    float current = until >= 0 ? state.GetFloat(candidate) : (float)value;
     const bool changed = ui::SliderFloatRaw(id, &current, lo, hi, fmt, ImGuiSliderFlags_NoInput);
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
+        state.SetFloat(pending, -1);
         begin_precision(widget, value);
         return false;
     }
     if (ImGui::IsItemClicked(1)) {
+        state.SetFloat(pending, -1);
         value = reset;
         return true;
     }
-    if (changed && (!ImGui::IsMouseDown(0) || ImGui::IsMouseDragging(0)) &&
-        current >= low && current <= high) {
+    if (changed && ImGui::IsItemClicked(0)) {
+        state.SetFloat(candidate, current);
+        state.SetFloat(pending, (float)ImGui::GetTime() + ImGui::GetIO().MouseDoubleClickTime);
+        return false;
+    }
+    if (until >= 0 && !ImGui::IsMouseDragging(0) && ImGui::GetTime() < until) {
+        state.SetFloat(candidate, current);
+        return false;
+    }
+    if (until >= 0) state.SetFloat(pending, -1);
+    if ((changed || until >= 0) && current >= low && current <= high) {
         value = current;
         return true;
     }
