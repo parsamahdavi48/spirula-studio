@@ -10,6 +10,8 @@
 #include "app/gui/Ui.h"
 #include "app/gui/ViewportPanel.h"
 #include "checkpoint/BackgroundExport.h"
+#include "checkpoint/SplatFormats.h"
+#include "mesh/MeshImport.h"
 #include "data/DatasetParser.h"
 #include "data/ImageDiscovery.h"
 #include "i18n/catalog/EditTransform.h"
@@ -1749,22 +1751,48 @@ void RenderSession::draw_effects_section(float full) {
 
     // Every model in turn, points before splats before meshes: the story a
     // reconstruction tells, each arriving the way that suits it.
-    std::vector<int> order;
-    for (SourceView::Kind k : {SourceView::Points, SourceView::Splats, SourceView::Mesh})
-        for (int i = 0; i < (int)_project.sources.size(); i++)
-            if (rt(i) >= 0 && _sources[(size_t)rt(i)].view.kind == k) order.push_back(i);
-    const bool can = order.size() >= 2;
-    ImGui::BeginDisabled(!can || _project.duration() <= 0.0);
+    const bool can = _project.sources.size() >= 2;
+    const double t0 = _project.keys.empty() ? 0.0 : _project.keys.front().time;
+    const double T = _project.duration() - t0;
+    ImGui::BeginDisabled(!can || _project.keys.empty() || T <= 0.0);
     if (ui::Button(msg::story_button, ImVec2(full, 0))) {
-        const double t0 = _project.keys.front().time, T = _project.duration() - t0;
+        if (const auto issue = library_error(_project); !issue.empty()) {
+            _status = format(msg::render_failed, {issue});
+            _status_err = true;
+            ImGui::EndDisabled();
+            return;
+        }
+        // Probe file headers only on demand. Library entries need no resident pane.
+        std::vector<SourceView::Kind> kinds;
+        std::vector<int> order;
+        for (int i = 0; i < (int)_project.sources.size(); ++i) {
+            const int pane = rt(i);
+            if (pane >= 0) {
+                kinds.push_back(_sources[(size_t)pane].view.kind);
+                continue;
+            }
+            const auto& path = _project.sources[(size_t)i].path;
+            if (spirula::sniff_splat_format(path))
+                kinds.push_back(SourceView::Splats);
+            else if (meshing::is_mesh_path(path) &&
+                     (fs::u8path(path).extension() != ".ply" || meshing::ply_is_mesh(path)))
+                kinds.push_back(SourceView::Mesh);
+            else
+                kinds.push_back(SourceView::Points);
+        }
+        for (SourceView::Kind kind : {SourceView::Points, SourceView::Splats, SourceView::Mesh})
+            for (int i = 0; i < (int)kinds.size(); ++i)
+                if (kinds[(size_t)i] == kind) order.push_back(i);
+        solo_model(-1);
+        _preview_mode = PreviewMode::Through;
         const double each = T / (double)order.size();
         _project.shots.clear();
         for (size_t j = 0; j < order.size(); j++) {
             Shot sh;
             sh.start = t0 + each * (double)j;
             sh.source = order[j];
-            const SourceView::Kind k = _sources[(size_t)rt(order[j])].view.kind;
-            const SourceView::Kind before = j ? _sources[(size_t)rt(order[j - 1])].view.kind : k;
+            const SourceView::Kind k = kinds[(size_t)order[j]];
+            const SourceView::Kind before = j ? kinds[(size_t)order[j - 1]] : k;
             sh.transition = j == 0 ? Transition::Cut
                             : k == SourceView::Splats && before == SourceView::Points ? Transition::Grow
                             : k == SourceView::Mesh ? Transition::Sweep
