@@ -391,6 +391,10 @@ private:
     float _pip_pane_w = 0.0f;
     bool over_pip() const;
     std::string _preview_key;
+    int _solo = -1;
+    bool _solo_edit = false;
+    double _solo_time = 0.0;
+    void solo_model(int index, bool edit = false);
     bool _preview_wanted = true;
     int _preview_w = 0, _preview_h = 0;
     // An autofocus's track, planned for revision `_track_rev`; and whether the

@@ -1320,6 +1320,9 @@ void RenderSession::draw_effects_section(float full) {
     int remove = -1;
     const int one = single_selected();
     int view = -1, edit = -1;
+    int add_source = -1;
+    const auto at_time = [&](const Shot& shot) { return std::abs(shot.start - _time) < 0.000001; };
+    const bool occupied = std::any_of(_project.shots.begin(), _project.shots.end(), at_time);
     const bool library_list = _project.sources.size() > 4;
     static std::string filter;
     if (library_list) {
@@ -1331,65 +1334,106 @@ void RenderSession::draw_effects_section(float full) {
         if (library_list && !filter.empty() && source_name(i).find(filter) == std::string::npos) continue;
         ImGui::PushID(i);
         const int r = rt(i);
-        if (r < 0) {
-            if (streaming()) {
-                const auto& model = _project.sources[(size_t)i];
-                std::error_code ec;
-                const bool missing = !fs::exists(fs::u8path(model.path), ec);
-                const bool active = i < (int)_pool.mapping.size() && _pool.mapping[(size_t)i] >= 0;
-                if (missing) ui::TextDisabledWrapped(msg::project_model_missing, {model.path});
-                else {
-                    const auto uses = std::count_if(_project.shots.begin(), _project.shots.end(),
-                        [&](const Shot& shot) { return shot.source == i; });
-                    ui::TextRaw(std::to_string(i + 1) + ". " + source_name(i) + "  ×" + std::to_string(uses));
-                    ui::TextDisabled(active ? msg::model_active : msg::model_unloaded);
-                    ImGui::SameLine();
-                }
+        const SourceView* look = r >= 0 ? &_sources[(size_t)r].view : nullptr;
+        SourceView loaded;
+        if (streaming()) {
+            const auto& model = _project.sources[(size_t)i];
+            std::error_code ec;
+            const bool missing = r < 0 && !fs::exists(fs::u8path(model.path), ec);
+            const auto uses = std::count_if(_project.shots.begin(), _project.shots.end(),
+                [&](const Shot& shot) { return shot.source == i; });
+            const auto count = format(uses == 1 ? msg::library_one : msg::library_many, {(long long)uses});
+            const float available = ImGui::GetContentRegionAvail().x;
+            const float space = available - ImGui::CalcTextSize(count.c_str()).x - px(12);
+            ui::TextRaw(elide_middle(std::to_string(i + 1) + ". " + source_name(i), std::max(px(8), space)));
+            if (ImGui::IsItemHovered()) ui::SetTooltipRaw(model.path.c_str());
+            ImGui::SameLine();
+            ui::TextRaw(count);
+            if (missing) ui::TextDisabledWrapped(msg::project_model_missing, {model.path});
+            else {
+                ImGui::BeginDisabled(_project.keys.empty());
+                if (ui::Button(_solo == i ? msg::library_back : msg::model_view))
+                    solo_model(_solo == i ? -1 : i);
+                ImGui::SameLine();
+                if (ui::Button(msg::model_edit)) solo_model(i, _solo != i || !_solo_edit);
+                ImGui::EndDisabled();
+                const Msg& action = occupied ? msg::library_use : msg::library_add;
+                const float width = ImGui::CalcTextSize(action.get()).x + 2 * st.FramePadding.x;
+                if (ImGui::GetItemRectMax().x + st.ItemSpacing.x + width <=
+                    ImGui::GetCursorScreenPos().x + available) ImGui::SameLine();
+                if (ui::Button(action)) add_source = i;
+            }
+            if (r < 0) {
                 if (ui::Button(msg::model_relink) && _pick) {
                     _relink = i;
                     _pick(Pick::AddModel, fs::u8path(model.path).parent_path().string(), "");
                 }
-                ImGui::SameLine();
-                if (ui::IconButtonRaw("##remove", Icon::Close, ui::Tone::Ghost, px(24))) remove = i;
             } else {
-                ui::TextDisabled(msg::model_opening, {(long long)(i + 1), source_name(i)});
+                ImGui::PushID("viewport");
+                if (ui::IconTextButton(msg::to_edit, Icon::Pencil)) edit = i;
+                ui::help_on_hover(msg::model_edit_help);
+                ImGui::PopID();
             }
+            ImGui::SameLine();
+            ImGui::BeginDisabled(_project.sources.size() < 2);
+            if (ui::IconButtonRaw("##remove", Icon::Close, ui::Tone::Ghost, px(24))) remove = i;
+            ImGui::EndDisabled();
+            ui::help_on_hover(msg::model_remove_help);
+            if (_solo != i || !_solo_edit || missing) {
+                ImGui::PopID();
+                continue;
+            }
+            if (!look && !_pool.waiting && i < (int)_pool.mapping.size()) {
+                const int slot = _pool.mapping[(size_t)i];
+                if (slot >= 0 && slot < (int)_pool.base.size()) look = &_pool.base[(size_t)slot];
+                for (const auto& entry : _pool.entries) {
+                    if (entry.viewer && entry.viewer->ready() && entry.key.find(model.path + "|") == 0) {
+                        loaded = source_view_of(*entry.viewer);
+                        look = &loaded;
+                        break;
+                    }
+                }
+            }
+        } else if (r >= 0) {
+            const SourceInfo& s = _sources[(size_t)r];
+            const Msg& kind = s.view.kind == SourceView::Points ? msg::model_points
+                              : s.view.kind == SourceView::Mesh ? msg::model_mesh
+                                                                : msg::model_splats;
+            // The buttons keep their width; a long name is elided to sit beside
+            // them, and the whole one is in the tooltip.
+            const ImGuiStyle& gst = ImGui::GetStyle();
+            const float xw = px(24.0f);
+            const float row = ui::IconTextButtonWidth(msg::model_view) +
+                              ui::IconTextButtonWidth(msg::model_edit) + xw +
+                              2.0f * gst.ItemSpacing.x;
+            const std::string line = format(msg::model_line, {(long long)(i + 1), kind.get(), s.name});
+            const std::string shown =
+                elide_middle(line, std::max(px(8.0f), full - row - gst.ItemSpacing.x));
+            ui::TextRaw(shown);
+            if (ImGui::IsItemHovered()) {
+                const std::string tip = shown == line ? s.path : line + "\n" + s.path;
+                ui::SetTooltipRaw(tip.c_str());
+            }
+            // Shown in the viewport, edited there, or closed.
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX(), full - row));
+            ImGui::BeginDisabled(r == 0);
+            if (ui::IconTextButton(msg::model_view, Icon::Eye)) view = i;
+            ImGui::EndDisabled();
+            ui::help_on_hover_disabled(r == 0 ? msg::model_viewing : msg::model_view_help);
+            ImGui::SameLine();
+            if (ui::IconTextButton(msg::model_edit, Icon::Pencil)) edit = i;
+            ui::help_on_hover(msg::model_edit_help);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(_project.sources.size() < 2);
+            if (ui::IconButtonRaw("##rm", Icon::Close, ui::Tone::Ghost, xw)) remove = i;
+            ImGui::EndDisabled();
+            ui::help_on_hover(msg::model_remove_help);
+        }
+        if (!look) {
+            ui::TextDisabled(msg::model_opening, {(long long)(i + 1), source_name(i)});
             ImGui::PopID();
             continue;
         }
-        const SourceInfo& s = _sources[(size_t)r];
-        const Msg& kind = s.view.kind == SourceView::Points ? msg::model_points
-                          : s.view.kind == SourceView::Mesh ? msg::model_mesh
-                                                            : msg::model_splats;
-        // The buttons keep their width; a long name is elided to sit beside
-        // them, and the whole one is in the tooltip.
-        const ImGuiStyle& gst = ImGui::GetStyle();
-        const float xw = px(24.0f);
-        const float row = ui::IconTextButtonWidth(msg::model_view) +
-                          ui::IconTextButtonWidth(msg::model_edit) + xw +
-                          2.0f * gst.ItemSpacing.x;
-        const std::string line = format(msg::model_line, {(long long)(i + 1), kind.get(), s.name});
-        const std::string shown =
-            elide_middle(line, std::max(px(8.0f), full - row - gst.ItemSpacing.x));
-        ui::TextRaw(shown);
-        if (ImGui::IsItemHovered()) {
-            const std::string tip = shown == line ? s.path : line + "\n" + s.path;
-            ui::SetTooltipRaw(tip.c_str());
-        }
-        // Shown in the viewport, edited there, or closed.
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX(), full - row));
-        ImGui::BeginDisabled(r == 0);
-        if (ui::IconTextButton(msg::model_view, Icon::Eye)) view = i;
-        ImGui::EndDisabled();
-        ui::help_on_hover_disabled(r == 0 ? msg::model_viewing : msg::model_view_help);
-        ImGui::SameLine();
-        if (ui::IconTextButton(msg::model_edit, Icon::Pencil)) edit = i;
-        ui::help_on_hover(msg::model_edit_help);
-        ImGui::SameLine();
-        ImGui::BeginDisabled(_project.sources.size() < 2);
-        if (ui::IconButtonRaw("##rm", Icon::Close, ui::Tone::Ghost, xw)) remove = i;
-        ImGui::EndDisabled();
-        ui::help_on_hover(msg::model_remove_help);
         ImGui::Indent();
         // The look from the start, or the one a selected key changes it to.
         SourceStyle* yp = &_project.sources[(size_t)i].style;
@@ -1420,7 +1464,7 @@ void RenderSession::draw_effects_section(float full) {
             ui::TextDisabledWrapped(msg::look_from_start);
         }
         SourceStyle& y = *yp;
-        if (s.view.kind == SourceView::Points) {
+        if (look->kind == SourceView::Points) {
             int ps = (int)y.point_style;
             ImGui::SetNextItemWidth(w);
             ::gui::form_label(msg::point_style.get());
@@ -1439,7 +1483,7 @@ void RenderSession::draw_effects_section(float full) {
             }
             ui::help_on_hover(msg::point_size_help);
             if (ui::Checkbox(msg::point_cameras, &y.cameras)) project_changed();
-        } else if (s.view.kind == SourceView::Mesh) {
+        } else if (look->kind == SourceView::Mesh) {
             if (ui::Checkbox(msg::mesh_shade, &y.shade)) project_changed();
             ImGui::SameLine();
             if (ui::Checkbox(msg::mesh_flat, &y.flat)) project_changed();
@@ -1465,12 +1509,12 @@ void RenderSession::draw_effects_section(float full) {
                 ImGui::EndCombo();
             }
             ui::help_on_hover(msg::model_primitive_help);
-            if (s.view.sh_max > 0) {
-                int sh = y.sh_degree < 0 ? s.view.sh_max : y.sh_degree;
+            if (look->sh_max > 0) {
+                int sh = y.sh_degree < 0 ? look->sh_max : y.sh_degree;
                 ImGui::SetNextItemWidth(w);
                 ::gui::form_label(spirula::i18n::msg::gui::viewport_sh_degree.get());
-                if (ui::SliderIntRaw("##sh", &sh, 0, s.view.sh_max, "SH %d")) {
-                    y.sh_degree = sh == s.view.sh_max ? -1 : sh;
+                if (ui::SliderIntRaw("##sh", &sh, 0, look->sh_max, "SH %d")) {
+                    y.sh_degree = sh == look->sh_max ? -1 : sh;
                     project_changed();
                 }
                 ui::help_on_hover(spirula::i18n::msg::gui::viewport_sh_degree_help);
@@ -1512,23 +1556,17 @@ void RenderSession::draw_effects_section(float full) {
     for (int i = 0; i < nshots; i++) {
         Shot& s = _project.shots[(size_t)i];
         ImGui::PushID(1000 + i);
-        float start = (float)s.start;
-        ImGui::SetNextItemWidth(px(70.0f));
-        if (ui::DragFloatRaw("##start", &start, 0.05f, 0.0f, 3600.0f, "%.2f s")) {
-            s.start = std::max(0.0f, start);
-            project_changed();
-        }
-        ImGui::SameLine();
         std::vector<std::string> names;
         names.push_back(msg::model_nothing.get());
         for (int k = 0; k < (int)_project.sources.size(); k++) names.push_back(source_name(k));
         int src = s.source + 1;
-        ImGui::SetNextItemWidth(full - px(70.0f) - px(28.0f) - 3.0f * st.ItemSpacing.x - w * 0.9f);
+        ImGui::SetNextItemWidth(full);
         if (ui::BeginComboRaw("##src", names[(size_t)std::clamp(src, 0, (int)names.size() - 1)].c_str())) {
             // Two copies of one file have one name.
             for (int j = 0; j < (int)names.size(); j++) {
                 ImGui::PushID(j);
                 if (ui::SelectableRaw(names[(size_t)j], j == src)) {
+                    solo_model(-1);
                     s.source = j - 1;
                     project_changed();
                 }
@@ -1536,9 +1574,15 @@ void RenderSession::draw_effects_section(float full) {
             }
             ImGui::EndCombo();
         }
+        float start = (float)s.start;
+        ImGui::SetNextItemWidth(px(70.0f));
+        if (ui::DragFloatRaw("##start", &start, 0.05f, 0.0f, 3600.0f, "%.2f s")) {
+            s.start = std::max(0.0f, start);
+            project_changed();
+        }
         ImGui::SameLine();
         int tr = (int)s.transition;
-        ImGui::SetNextItemWidth(w * 0.9f);
+        ImGui::SetNextItemWidth(full - px(98.0f) - 2 * st.ItemSpacing.x);
         if (combo_msgs("##tr", &tr, kTransitions, kNumTransitions)) {
             s.transition = (Transition)tr;
             shot_defaults(s);
@@ -1638,10 +1682,20 @@ void RenderSession::draw_effects_section(float full) {
         std::swap(a, b);
         project_changed();
     }
-    if (ui::IconTextButton(msg::shot_add, Icon::Plus)) {
+    if (add_source >= 0 && occupied) {
+        solo_model(-1);
+        auto shot = std::find_if(_project.shots.begin(), _project.shots.end(), at_time);
+        if (shot != _project.shots.end()) {
+            shot->source = add_source;
+            project_changed();
+        }
+        add_source = -1;
+    }
+    if (ui::IconTextButton(msg::shot_add, Icon::Plus) || add_source >= 0) {
+        solo_model(-1);
         Shot s;
         s.start = _time;
-        s.source = _project.shots.empty() ? 0 : _project.shots.back().source;
+        s.source = add_source >= 0 ? add_source : (_project.shots.empty() ? 0 : _project.shots.back().source);
         s.transition = Transition::Crossfade;
         shot_defaults(s);
         if (_project.shots.empty() && _time > 0.0) _project.shots.push_back(Shot{});
