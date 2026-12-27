@@ -439,6 +439,10 @@ private:
     double _drag_key_from = 0.0;
     // A shot's start, its arrival's end, or its own way out's start or end
     // (0..3), in hand.
+    struct PathEdit {
+        double move[3]{}, degrees[3]{}, scale = 1;
+        int pivot = 0;
+    } _path_edit;
     unsigned _precision_id = 0;
     std::string _precision_text;
     bool _precision_focus = false;

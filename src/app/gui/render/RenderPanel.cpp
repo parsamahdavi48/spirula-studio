@@ -1687,6 +1687,52 @@ void RenderSession::draw_project_section(float full) {
     // path was laid out.
     ui::SeparatorText(msg::sec_whole_path);
     ui::TextDisabledWrapped(msg::whole_path_hint, {ctrl_key_label()});
+    auto& edit = _path_edit;
+    const int active = single_selected();
+    const Msg* pivots[] = {&xmsg::pivot_mean, &xmsg::pivot_origin, &xmsg::pivot_selection, &msg::key_target};
+    ::gui::form_label(xmsg::pivot.get());
+    combo_msgs("##pathPivot", &edit.pivot, pivots, 4);
+    double pivot[3]{};
+    int count = 0;
+    for (int i = 0; i < (int)_project.keys.size(); ++i) {
+        if (edit.pivot == 1 || (edit.pivot == 2 && !selected(i)) ||
+            (edit.pivot == 3 && (i != active || !_project.keys[(size_t)i].aim))) continue;
+        const Keyframe& key = _project.keys[(size_t)i];
+        for (int j = 0; j < 3; ++j) pivot[j] += edit.pivot == 3 ? key.target[j] : key.pos[j];
+        ++count;
+    }
+    if (count) for (double& x : pivot) x /= count;
+    bool valid = !_project.keys.empty() && (count || edit.pivot == 1);
+    auto vector = [&](const Msg& label, double* values, const char* fmt) {
+        ui::Text(label);
+        for (int j = 0; j < 3; ++j) {
+            if (j) ImGui::SameLine();
+            ImGui::PushID(j);
+            ImGui::SetNextItemWidth((full - 2 * ImGui::GetStyle().ItemSpacing.x) / 3);
+            ui::InputDoubleRaw(values == edit.move ? "##pathMove" : "##pathDegrees", &values[j], 0, 0, fmt);
+            valid = valid && std::isfinite(values[j]) && std::abs(values[j]) <= 1e12;
+            ImGui::PopID();
+        }
+    };
+    vector(xmsg::mode_move, edit.move, "%.6g");
+    vector(xmsg::mode_rotate, edit.degrees, "%.6g°");
+    ::gui::form_label(xmsg::mode_scale.get());
+    ui::InputDoubleRaw("##pathScale", &edit.scale, 0, 0, "%.8g");
+    ImGui::BeginDisabled(!valid || !(edit.scale >= 1e-6 && edit.scale <= 1e6));
+    if (ui::Button(xmsg::tool_transform)) {
+        auto change = spirula::Sim3::scale_about(edit.scale, pivot);
+        for (int j = 0; j < 3; ++j) {
+            double axis[3]{};
+            axis[j] = 1;
+            change = spirula::Sim3::rotation_about(axis, edit.degrees[j] * kPi / 180, pivot) * change;
+        }
+        transform_project(_project, spirula::Sim3::translation(edit.move) * change);
+        edit = {};
+        project_changed();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ui::Button(xmsg::op_reset)) edit = {};
     const char* axes[3] = {"X", "Y", "Z"};
     for (int a = 0; a < 3; a++) {
         ImGui::PushID(a);
