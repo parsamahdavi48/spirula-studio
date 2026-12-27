@@ -148,6 +148,7 @@ struct Shot {
 // `t`'s settings as they look best untouched, and the same for a shot's
 // way in and its way out.
 void transition_defaults(Transition t, float param[2], float colour[3], bool& camera);
+bool parse_transition_value(std::string text, double fps, double low, double high, double& value);
 void shot_defaults(Shot& s);
 void exit_defaults(ShotExit& e);
 
@@ -298,7 +299,7 @@ void fit_output_path(Output& o);
 std::string project_to_json(const RenderProject& p);
 // Throws std::runtime_error on a file that is not a project.
 RenderProject project_from_json(const std::string& text);
-RenderProject load_project(const std::string& path);
+RenderProject load_project(const std::string& path, bool* needs_copy = nullptr);
 void save_project(const RenderProject& p, const std::string& path);
 
 // The folder a project for a model is suggested into: `renders/` beside the

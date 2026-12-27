@@ -24,6 +24,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include "core/AtomicFile.h"
 #include <string>
 #include <vector>
 
@@ -298,6 +300,77 @@ void test_json_and_moves() {
     fs::remove_all(dir);
     fs::create_directories(dir / "old" / "renders");
     fs::create_directories(dir / "new");
+    {
+        double value = 0;
+        auto parse = [&](const char* text) { return parse_transition_value(text, 30, -3600, 3600, value); };
+        check(parse("2.5s") && value == 2.5 && parse("45f") && value == 1.5 &&
+              parse("00:00:03:15") && value == 3.5 && parse("-10") && value == -10 &&
+              parse("1f") && value == 1.0/30 && parse("0") && value == 0, "transition units");
+        check(!parse("nan") && !parse("inf") && !parse("45ff") && !parse("1.2f") &&
+              !parse("00:00:01:30") && !parse("3600.01") && !parse("-3601") &&
+              parse("3600") && value == 3600, "transition time limits and malformed input");
+        const auto file = dir / "safe.json";
+        RenderProject custom = p;
+        custom.shots.assign(1, Shot{});
+        Shot& sh = custom.shots.front();
+        sh.transition = Transition::Spiral;
+        sh.param[0] = 12;
+        sh.param[1] = 7;
+        sh.duration = 15;
+        sh.exit.own = true;
+        sh.exit.duration = 3600;
+        sh.exit.offset = -3600;
+        save_project(custom, file.string());
+        const Shot back = load_project(file.string()).shots.front();
+        check(back.duration == 15 && back.param[0] == 12 && back.param[1] == 7 &&
+              back.exit.duration == 3600 && back.exit.offset == -3600, "custom transition round trip");
+        sh.duration = 3601;
+        bool refused = false;
+        try { save_project(custom, file.string()); } catch (const std::exception&) { refused = true; }
+        check(refused && load_project(file.string()).shots.front().duration == 15,
+              "unsupported duration rejected before replacement");
+        auto read = [&] {
+            std::ifstream input(file, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(input), {});
+        };
+        save_project(p, file.string());
+        save_project(p, file.string());
+        const auto good = read();
+#ifdef _WIN32
+        HANDLE lock = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        bool locked = false;
+        try { save_project(RenderProject{}, file.string()); } catch (const std::exception&) { locked = true; }
+        if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+        check(lock != INVALID_HANDLE_VALUE && locked && read() == good, "locked project survives replacement failure");
+#endif
+        bool failed = false;
+        try {
+            spirula::AtomicOutputFile out(file, 0);
+            out.stream() << "incomplete";
+            out.stream().setstate(std::ios::badbit);
+            out.close_checked();
+            out.commit();
+        } catch (const std::exception&) { failed = true; }
+        check(failed && read() == good, "failed stream leaves previous project intact");
+        {
+            spirula::AtomicOutputFile out(file, 0);
+            out.stream() << "interrupted";
+        }
+        check(read() == good, "abandoned write leaves previous project intact");
+        const std::string future = R"({"format":"spirula-render","version":2})";
+        std::ofstream(file) << future;
+        failed = false;
+        try { load_project(file.string()); } catch (const std::exception&) { failed = true; }
+        check(failed, "future version is rejected");
+        const std::string extra = R"({"format":"spirula-render","version":1,"output":{"future":42}})";
+        std::ofstream(file) << extra;
+        failed = false;
+        try { save_project(p, file.string()); } catch (const std::exception&) { failed = true; }
+        check(failed && read() == extra, "unknown nested fields require Save As");
+        save_project(load_project(file.string()), (dir / "copy.json").string());
+        check(read() == extra, "Save As keeps the original");
+    }
     { std::FILE* f = std::fopen((dir / "old" / "model.ply").string().c_str(), "wb"); std::fclose(f); }
     { std::FILE* f = std::fopen((dir / "new" / "model.ply").string().c_str(), "wb"); std::fclose(f); }
     save_project(p, (dir / "old" / "renders" / "shot.json").string());

@@ -6,6 +6,7 @@
 #include "app/gui/Subprocess.h"
 #include "app/gui/render/GifWriter.h"
 #include "core/HardwareThreads.h"
+#include "core/AtomicFile.h"
 
 #include "external/stb_image_write.h"
 
@@ -133,9 +134,24 @@ private:
             std::snprintf(num, sizeof num, "%05d", it.index + 1);
             file.replace(at, 4, num);
         }
-        const int ok = _jpeg
-            ? stbi_write_jpg(file.c_str(), _w, _h, _c, it.px.data(), _quality)
-            : stbi_write_png(file.c_str(), _w, _h, _c, it.px.data(), _w * _c);
+        bool ok = false;
+        try {
+            spirula::AtomicOutputFile out(spirula::resolve_output_symlink(fs::u8path(file)), 65536);
+            auto write_chunk = [](void* context, void* bytes, int size) {
+                static_cast<spirula::AtomicOutputFile*>(context)->stream().write(
+                    static_cast<const char*>(bytes), size);
+            };
+            const int encoded = _jpeg
+                ? stbi_write_jpg_to_func(write_chunk, &out, _w, _h, _c, it.px.data(), _quality)
+                : stbi_write_png_to_func(write_chunk, &out, _w, _h, _c, it.px.data(), _w * _c);
+            if (encoded) {
+                out.close_checked();
+                out.commit();
+                ok = true;
+            }
+        } catch (const std::exception&) {
+            ok = false;
+        }
         if (!ok) {
             std::lock_guard<std::mutex> lk(_err_mu);
             if (_error.empty()) _error = file;

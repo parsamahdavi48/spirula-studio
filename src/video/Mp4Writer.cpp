@@ -166,11 +166,16 @@ bool Mp4Writer::open(const std::string& path, Codec codec, int width, int height
     for (const char* b : {"isom", "iso2", _av1 ? "av01" : _h265 ? "hvc1" : "avc1", "mp41"})
         ftyp.bytes(b, 4);
     const std::vector<uint8_t> f = ftyp.finish();
-    std::fwrite(f.data(), 1, f.size(), _f);
+    const bool header_ok = std::fwrite(f.data(), 1, f.size(), _f) == f.size();
     // A 64-bit mdat header: four bytes of size 1, the type, then the size.
     _mdat_start = f.size();
     const uint8_t hdr[16] = {0, 0, 0, 1, 'm', 'd', 'a', 't', 0, 0, 0, 0, 0, 0, 0, 0};
-    std::fwrite(hdr, 1, sizeof hdr, _f);
+    if (!header_ok || std::fwrite(hdr, 1, sizeof hdr, _f) != sizeof hdr) {
+        error = "cannot write " + path;
+        std::fclose(_f);
+        _f = nullptr;
+        return false;
+    }
     _written = _mdat_start + sizeof hdr;
     return true;
 }

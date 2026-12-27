@@ -315,6 +315,7 @@ const Trajectory& RenderSession::trajectory() {
 }
 
 void RenderSession::reset_history() {
+    _precision_id = 0;
     _hist.assign(1, Step{project_to_json(_project), &msg::hist_start, _src_uid});
     _head = 0;
 }
@@ -517,7 +518,8 @@ void RenderSession::save_to(const std::string& path) {
 
 void RenderSession::open_from(const std::string& path) {
     try {
-        RenderProject p = load_project(path);
+        bool needs_copy = false;
+        RenderProject p = load_project(path, &needs_copy);
         // Laid out against another placement of this model: carried across.
         const Sim3 now = primary_placement();
         Sim3 diff = now * p.placement.inverse();
@@ -540,13 +542,14 @@ void RenderSession::open_from(const std::string& path) {
             _project.shots.assign(1, Shot{});
             _project.shots[0].source = std::max(0, project_source_of(0));
         }
-        _project_path = path;
+        _project_path = needs_copy ? std::string() : path;
         _saved_json = project_to_json(_project);
         reset_history();
         _sel.assign(_project.keys.size(), 0);
         _time = 0.0;
         project_changed();
-        note(format(msg::project_opened, {path}));
+        if (needs_copy) note(msg::project_copy_required.get());
+        else note(format(msg::project_opened, {path}));
     } catch (const std::exception& e) {
         _status = format(msg::project_open_failed, {e.what()});
         _status_err = true;
@@ -2266,7 +2269,14 @@ void RenderSession::start_export(bool no_builtin, bool confirmed) {
         }
         _job.builtin = e.kind == Encoder::BuiltIn;
     }
-    _job.sink = open_output_sink(_project, e, _job.frames);
+    try {
+        _job.sink = open_output_sink(_project, e, _job.frames);
+    } catch (const std::exception& ex) {
+        _status = format(msg::render_failed, {std::string(ex.what())});
+        _status_err = true;
+        _export_end = ExportEnd{false, ex.what()};
+        return;
+    }
     _job.state = Job::Preparing;
     _job.started = now_s();
     if (!no_builtin) _job_clock.start(progress_now());
@@ -2279,10 +2289,6 @@ void RenderSession::cancel_export() {
     if (_job.state == Job::Idle) return;
     if (_job.finisher.joinable()) _job.finisher.join();
     if (_job.sink) _job.sink->cancel();
-    if (!_job.photo && _project.output.kind == OutputKind::Video) {
-        std::error_code ec;
-        fs::remove(fs::u8path(_job.path), ec);
-    }
     _job.sink.reset();
     _job.state = Job::Idle;
     _frames.abandon();
@@ -2322,6 +2328,21 @@ void RenderSession::poll_export() {
                 if (!_frames.busy() && !j.queued) _frames.request(frame_spec(time_of(j.frame), W, H, j.photo));
                 j.queued = false;
                 if (!_frames.poll(std::clamp(budget - now_s(), 0.0, 0.004))) continue;
+                std::string failure = _frames.take_error();
+                if (failure.empty() && _project.backdrop == (int)Backdrop::Sky && !_project.background_image.empty())
+                    failure = _frames.image_error(_project.background_image);
+                if (!failure.empty()) {
+                    j.sink->cancel();
+                    j.sink.reset();
+                    j.state = Job::Idle;
+                    _frames.abandon();
+                    _preview_key.clear();
+                    _status = format(msg::render_failed, {failure});
+                    _status_err = true;
+                    _log.push_back(_status);
+                    _export_end = ExportEnd{false, failure};
+                    return;
+                }
                 // The next one goes to the renderers before this one is read
                 // back and written, and while the window draws: they overlap.
                 if (j.frame + 1 < j.frames) {

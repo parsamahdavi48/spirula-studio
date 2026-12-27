@@ -3,11 +3,13 @@
 #include "app/gui/render/RenderProject.h"
 #include "app/gui/render/Panorama.h"
 
+#include "core/AtomicFile.h"
 #include "data/CameraMath.h"
 #include "data/Json.h"
 #include "data/JsonWrite.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -689,10 +691,54 @@ std::string project_to_json(const RenderProject& p) {
     return w.str();
 }
 
+bool parse_transition_value(std::string text, double fps, double low, double high, double& value) {
+    if (text.empty() || low > high || !std::isfinite(fps) || fps < 0) return false;
+    const bool negative = text.front() == '-';
+    if (negative || text.front() == '+') text.erase(0, 1);
+    if (text.empty() || text.front() == '-') return false;
+    double result = 0;
+    if (fps > 0 && text.find(':') != std::string::npos) {
+        int parts[4]{};
+        const char* cursor = text.data();
+        const char* end = cursor + text.size();
+        for (int i = 0; i < 4; ++i) {
+            if (cursor == end || *cursor == '-') return false;
+            auto parsed = std::from_chars(cursor, end, parts[i]);
+            if (parsed.ec != std::errc{}) return false;
+            cursor = parsed.ptr;
+            if (i < 3 && (cursor == end || *cursor++ != ':')) return false;
+        }
+        if (cursor != end || parts[1] >= 60 || parts[2] >= 60 || parts[3] >= fps) return false;
+        result = parts[0] * 3600.0 + parts[1] * 60.0 + parts[2] + parts[3] / fps;
+    } else {
+        const bool frames = fps > 0 && text.back() == 'f';
+        if (frames || (fps > 0 && text.back() == 's')) text.pop_back();
+        const char* end = text.data() + text.size();
+        auto parsed = std::from_chars(text.data(), end, result);
+        if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
+        if (frames) {
+            if (std::floor(result) != result) return false;
+            result /= fps;
+        }
+    }
+    if (negative) result = -result;
+    if (!std::isfinite(result) || result < low || result > high) return false;
+    value = result;
+    return true;
+}
+
 RenderProject project_from_json(const std::string& text) {
     const JsonValue root = json_parse(text);
     if (!root.is_object() || get_str(root, "format") != kFormat)
         throw std::runtime_error("not a render project");
+    if (root.has("version") && get_num(root, "version", -1) != kVersion)
+        throw std::runtime_error("unsupported render project version");
+    auto time_field = [](const JsonValue& o, const char* key, double fallback, double low) {
+        if (!o.has(key)) return fallback;
+        const double v = get_num(o, key, 3601);
+        if (v < low || v > 3600) throw std::runtime_error("unsupported transition time");
+        return v;
+    };
     RenderProject p;
     read_vec(root, "up", p.up, 3);
     read_vecf(root, "background", p.background, 3);
@@ -756,7 +802,7 @@ RenderProject project_from_json(const std::string& text) {
         const JsonValue* o = root.find(key);
         if (!o || !o->is_object()) return;
         f.colour = (FadeColour)name_index(kFadeNames, get_str(*o, "colour"), 0);
-        f.seconds = std::clamp(get_num(*o, "seconds", 1.0), 0.0, 3600.0);
+        f.seconds = time_field(*o, "seconds", 1.0, 0.0);
     };
     fade("fade_in", p.fade_in);
     fade("fade_out", p.fade_out);
@@ -795,7 +841,7 @@ RenderProject project_from_json(const std::string& text) {
             read_vecf(o, "params", s.param, 2);
             read_vecf(o, "colour", s.colour, 3);
             s.camera = get_bool(o, "camera", s.camera);
-            s.duration = std::clamp(get_num(o, "duration", 1.0), 0.0, 3600.0);
+            s.duration = time_field(o, "duration", 1.0, 0.0);
             if (const JsonValue* x = o.find("exit"); x && x->is_object()) {
                 ShotExit& e = s.exit;
                 e.own = true;
@@ -805,8 +851,8 @@ RenderProject project_from_json(const std::string& text) {
                 read_vecf(*x, "params", e.param, 2);
                 read_vecf(*x, "colour", e.colour, 3);
                 e.camera = get_bool(*x, "camera", e.camera);
-                e.duration = std::clamp(get_num(*x, "duration", 1.0), 0.0, 3600.0);
-                e.offset = std::clamp(get_num(*x, "offset", 0.0), -3600.0, 3600.0);
+                e.duration = time_field(*x, "duration", 1.0, 0.0);
+                e.offset = time_field(*x, "offset", 0.0, -3600.0);
             }
             p.shots.push_back(s);
         }
@@ -848,33 +894,50 @@ RenderProject project_from_json(const std::string& text) {
     return p;
 }
 
-RenderProject load_project(const std::string& path) {
+// Compare before editing, while array entries still belong to their original objects.
+static bool loses_fields(const JsonValue& input, const JsonValue& saved) {
+    for (const auto& [name, child] : input.obj) {
+        const auto* next = saved.find(name);
+        if (!next || loses_fields(child, *next)) return true;
+    }
+    if (input.arr.size() > saved.arr.size()) return true;
+    for (size_t i = 0; i < input.arr.size(); ++i)
+        if (loses_fields(input.arr[i], saved.arr[i])) return true;
+    return false;
+}
+
+static std::string read_project_text(const std::string& path) {
     std::ifstream f(fs::u8path(path), std::ios::binary);
     if (!f) throw std::runtime_error("cannot open " + path);
     std::string text((std::istreambuf_iterator<char>(f)),
                      std::istreambuf_iterator<char>());
-    return project_from_json(text);
+    return text;
+}
+
+RenderProject load_project(const std::string& path, bool* needs_copy) {
+    const auto text = read_project_text(path);
+    RenderProject p = project_from_json(text);
+    if (needs_copy) *needs_copy = loses_fields(json_parse(text), json_parse(project_to_json(p)));
+    return p;
 }
 
 void save_project(const RenderProject& p, const std::string& path) {
     const fs::path target = fs::u8path(path);
-    std::error_code ec;
-    if (target.has_parent_path()) fs::create_directories(target.parent_path(), ec);
-    // Written beside and renamed over, so a full disk cannot leave half a file
-    // where the last good project was.
-    const fs::path tmp = target.string() + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) throw std::runtime_error("cannot write " + path);
-        f << project_to_json(p);
-        if (!f) throw std::runtime_error("cannot write " + path);
+    if (fs::exists(target)) {
+        bool needs_copy = false;
+        load_project(path, &needs_copy);
+        if (needs_copy)
+            throw std::runtime_error("unrecognized fields would be lost. Use Save As with a new name");
     }
-    fs::rename(tmp, target, ec);
-    if (ec) {
-        fs::remove(target, ec);
-        fs::rename(tmp, target, ec);
-        if (ec) throw std::runtime_error("cannot write " + path + ": " + ec.message());
+    for (const auto& shot : p.shots) {
+        auto valid = [](double t) { return t >= 0 && t <= 3600; };
+        if (!valid(shot.duration) || (shot.exit.own &&
+            (!valid(shot.exit.duration) || !valid(std::abs(shot.exit.offset)))))
+            throw std::runtime_error("unsupported transition time");
     }
+    const std::string text = project_to_json(p);
+    if (!spirula::write_file_atomic(spirula::resolve_output_symlink(target), text.data(), text.size()))
+        throw std::runtime_error("cannot write " + path);
 }
 
 std::string default_project_dir(const std::string& model_path) {
@@ -930,7 +993,9 @@ int copy_moved_projects(const std::string& from_model, const std::string& to_mod
     for (const auto& e : fs::directory_iterator(src, ec)) {
         if (e.path().extension() != ".json") continue;
         try {
-            RenderProject p = load_project(e.path().string());
+            bool needs_copy = false;
+            RenderProject p = load_project(e.path().string(), &needs_copy);
+            if (needs_copy) continue;
             // Its poses are in the placement it was laid out against; the new
             // file's coordinates are the original's moved by `move`.
             transform_project(p, move * p.placement.inverse());
