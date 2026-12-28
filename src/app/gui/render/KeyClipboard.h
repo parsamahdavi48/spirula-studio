@@ -12,6 +12,7 @@ struct KeyClipboard {
     enum class Result { Applied, Conflict, MissingSource, Empty };
     std::vector<Keyframe> keys;
     std::vector<std::string> paths;
+    std::vector<int> ids;
 
     bool copy(const RenderProject& p, const std::vector<uint8_t>& selected) {
         std::vector<Keyframe> batch;
@@ -25,7 +26,11 @@ struct KeyClipboard {
         for (auto& key : batch) key.time -= start;
         keys = std::move(batch);
         paths.clear();
-        for (const auto& source : p.sources) paths.push_back(source.path);
+        ids.clear();
+        for (const auto& source : p.sources) {
+            paths.push_back(source.path);
+            ids.push_back(source.id);
+        }
         return true;
     }
 
@@ -37,10 +42,22 @@ struct KeyClipboard {
             for (auto& look : key.looks) {
                 if (look.source < 0 || look.source >= (int)paths.size()) return Result::MissingSource;
                 const auto& path = paths[(size_t)look.source];
-                if (look.source < (int)p.sources.size() && p.sources[(size_t)look.source].path == path) continue;
+                // IDs disambiguate repeated paths but are local to each project.
+                const int id = ids[(size_t)look.source];
+                if (id) {
+                    const auto exact = std::find_if(p.sources.begin(), p.sources.end(),
+                        [&](const Source& s) { return s.id == id && s.path == path; });
+                    if (exact != p.sources.end()) {
+                        look.source = (int)(exact - p.sources.begin());
+                        continue;
+                    }
+                } else if (look.source < (int)p.sources.size() && p.sources[(size_t)look.source].path == path) {
+                    continue;
+                }
                 auto match = std::find_if(p.sources.begin(), p.sources.end(),
                     [&](const Source& s) { return s.path == path; });
-                if (match == p.sources.end()) return Result::MissingSource;
+                if (match == p.sources.end() || std::any_of(match + 1, p.sources.end(),
+                        [&](const Source& s) { return s.path == path; })) return Result::MissingSource;
                 look.source = (int)(match - p.sources.begin());
             }
             update_aim(key, p.up);
@@ -52,7 +69,7 @@ struct KeyClipboard {
         };
         std::vector<Keyframe> merged;
         std::vector<uint8_t> mask;
-        const double gap = keys.back().time + 1.0 / std::max(p.output.fps, 1.0);
+        const double gap = keys.back().time + 1.0 / std::max(p.edit_fps(), 1.0);
         size_t next = 0;
         auto emit = [&] {
             merged.push_back(batch[next++]);

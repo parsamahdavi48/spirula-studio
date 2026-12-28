@@ -443,6 +443,62 @@ void test_json_and_moves() {
         check(same_times, "path similarity preserves all timestamps");
     }
 
+    {
+        auto partial = project_from_json(
+            R"({"format":"spirula-render","version":1,"sources":[{"path":"a"},{"path":"b","id":9}]})");
+        check(partial.sources.size() == 2 && partial.sources[0].id > 0 && partial.sources[1].id == 9 &&
+              !partial.library, "v1 permits partial model IDs and keeps positional references");
+        RenderProject both;
+        both.library = true;
+        both.sources.resize(2);
+        for (auto& source : both.sources) source.path = "shared.ply";
+        both.assign_source_ids();
+        both.sources[1].style.splat_opacity = 0.6f;
+        both.timeline.length = 6;
+        both.timeline.fps = 24;
+        both.output.fps = 60;
+        both.timeline.review[1] = 4;
+        both.timeline.output[0] = 1;
+        both.timeline.output[1] = 5;
+        both.keys.resize(2);
+        both.keys.front().own_lens = true;
+        both.keys.front().looks.push_back({1, SourceStyle{}});
+        both.keys.back().time = 3;
+        both.shots.resize(2);
+        both.shots.back().start = 2;
+        both.shots.back().source = 1;
+        const double delta[3] = {2, 1, -3};
+        transform_project(both, spirula::Sim3::translation(delta));
+        const auto text = project_to_json(both);
+        auto loaded = project_from_json(text);
+        check(loaded.file_version() == 3 && loaded.library && loaded.edit_fps() == 24 &&
+              loaded.sources[1].style.splat_opacity == 0.6f && loaded.shots[1].source == 1 &&
+              loaded.keys.front().looks.front().source == 1, "combined v3 preserves timeline, models and looks");
+        auto legacy = text;
+        legacy[legacy.find('3', legacy.find("\"version\""))] = '2';
+        const auto earlier = project_from_json(legacy);
+        check(earlier.legacy_combined && loaded.needs_upgrade(earlier) && !loaded.needs_upgrade(loaded),
+              "legacy combined v2 loads and requires a separate v3 destination");
+        check(loaded.resize_timeline(12, RenderProject::Resize::Retime) && loaded.shots[1].start == 4 &&
+              loaded.keys.back().time == 6 && loaded.range_end(true) == 8 && loaded.range_start(false) == 2 &&
+              loaded.range_end(false) == 10, "retiming preserves model assignments and scales both ranges");
+        KeyClipboard clip;
+        std::vector<uint8_t> selected{1, 0};
+        clip.copy(loaded, selected);
+        auto reordered = loaded;
+        std::swap(reordered.sources[0], reordered.sources[1]);
+        check(clip.paste(reordered, 6, selected, KeyClipboard::Action::Insert) == KeyClipboard::Result::Applied &&
+              reordered.keys[1].looks.front().source == 0 &&
+              dist3(reordered.keys[1].pos, loaded.keys[0].pos) < 1e-8 &&
+              std::abs(reordered.keys.back().time - 6 - 1.0 / 24) < 1e-8,
+              "pasting transformed keys uses stable IDs and the editing frame rate");
+        auto bad = text;
+        bad[bad.find('3', bad.find("\"version\""))] = '1';
+        bool rejected = false;
+        try { project_from_json(bad); } catch (const std::exception&) { rejected = true; }
+        check(rejected, "v1 cannot silently discard combined project data");
+    }
+
     // A model saved moved gets moved copies beside it; the originals stay.
     const fs::path dir = fs::temp_directory_path() / "spirula_render_project_test";
     fs::remove_all(dir);
@@ -496,6 +552,16 @@ void test_json_and_moves() {
         save_project(enhanced, (dir / "enhanced.json").string());
         check(blocked && read() == good && load_project((dir / "enhanced.json").string()).duration() == 20,
               "timeline v2 preserves the v1 recovery copy");
+        enhanced.library = true;
+        const auto v3 = (dir / "combined.json").string();
+        const auto v2 = (dir / "enhanced.json").string();
+        const auto prior = project_to_json(load_project(v2));
+        blocked = false;
+        try { save_project(enhanced, v2); } catch (const std::exception&) { blocked = true; }
+        save_project(enhanced, v3);
+        save_project(load_project(v3), v3);
+        check(blocked && project_to_json(load_project(v2)) == prior && load_project(v3).file_version() == 3,
+              "combined save protects timeline v2 and allows v3 reopen and resave");
         enhanced = p;
         enhanced.library = true;
         blocked = false;

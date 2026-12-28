@@ -666,7 +666,9 @@ bool RenderProject::enhanced() const {
 }
 
 int RenderProject::file_version() const {
-    return kVersion + int(enhanced()) + int(timeline.enabled());
+    // v2 shipped in two independent variants. Only v3 requires both features.
+    if (enhanced()) return timeline.enabled() ? 3 : 2;
+    return timeline.enabled() ? 2 : kVersion;
 }
 
 bool RenderProject::needs_upgrade(const RenderProject& previous) const {
@@ -879,10 +881,11 @@ RenderProject project_from_json(const std::string& text) {
     RenderProject p;
     const bool timed = root.has("timeline");
     const auto* models = root.find("sources");
+    if (models && !models->is_array()) throw std::runtime_error("invalid sources");
     bool ids = false;
     if (models && models->is_array())
         for (const auto& model : models->arr) ids |= model.has("id");
-    if ((version == 1 && (timed || ids)) || (version == 3 && !timed))
+    if ((version == 1 && timed) || (version == 3 && !timed))
         throw std::runtime_error("inconsistent render project version");
     p.library = version == 3 || (version == 2 && (!timed || ids));
     p.legacy_combined = version == 2 && timed && ids;
@@ -973,9 +976,9 @@ RenderProject project_from_json(const std::string& text) {
         for (const JsonValue& o : a->arr) {
             Source s;
             s.path = get_str(o, "path");
-            if (p.library && !o.has("id"))
-                throw std::runtime_error("missing model ID");
-            if (p.library && o.has("id")) {
+            // Some v1 files carry optional IDs on only part of the list.
+            if (p.library || (version == 1 && o.has("id"))) {
+                if (!o.has("id")) throw std::runtime_error("missing model ID");
                 const double id = get_num(o, "id", 0);
                 if (id < 1 || id > 2147483647 || id != std::floor(id))
                     throw std::runtime_error("invalid model ID");
@@ -996,13 +999,16 @@ RenderProject project_from_json(const std::string& text) {
     std::unordered_map<int, int> by_id;
     for (int i = 0; i < (int)p.sources.size(); ++i) by_id[p.sources[(size_t)i].id] = i;
     auto source_index = [&](const JsonValue& item, int fallback) {
-        if (p.library && item.has("source_id")) {
+        if (item.has("source_id")) {
+            if (!p.library) throw std::runtime_error("model ID without library");
             const double id = get_num(item, "source_id", 0);
             if (id < 1 || id > 2147483647 || id != std::floor(id) || !by_id.count((int)id))
                 throw std::runtime_error("unknown model ID");
             return by_id.at((int)id);
         }
         const double index = get_num(item, "source", fallback);
+        if (version == 3 && index >= 0 && !p.sources.empty())
+            throw std::runtime_error("missing model reference");
         if (index < -1 || index > 2147483647 || index != std::floor(index))
             throw std::runtime_error("invalid model reference");
         return (int)index;
