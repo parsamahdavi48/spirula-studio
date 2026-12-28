@@ -1,6 +1,7 @@
 #include "app/gui/render/RenderOutput.h"
 
 #include "app/AppPaths.h"
+#include "core/AtomicFile.h"
 #include "app/gui/Subprocess.h"
 
 #include <algorithm>
@@ -120,18 +121,69 @@ Encoder pick_encoder(const Output& o, bool gpu, const std::string& ffmpeg,
     return e;
 }
 
+// Keep the encoder's extension and publish only after every frame and the trailer.
+class VideoOutput final : public FrameSink {
+    fs::path destination, directory, file;
+    std::string failure;
+    int expected, accepted = 0;
+public:
+    std::unique_ptr<FrameSink> encoder;
+
+    VideoOutput(const std::string& path, int frames)
+        : destination(spirula::resolve_output_symlink(fs::absolute(fs::u8path(path)))), expected(frames) {
+        fs::create_directories(destination.parent_path());
+        directory = spirula::reserve_file_directory(destination);
+        file = directory / destination.filename();
+    }
+    ~VideoOutput() override {
+        encoder.reset();
+        std::error_code ec;
+        fs::remove(file, ec);
+        fs::remove(directory, ec);
+    }
+    std::string path() const { return file.u8string(); }
+    bool push(std::vector<uint8_t>&& pixels) override {
+        if (!encoder->push(std::move(pixels))) return false;
+        ++accepted;
+        return true;
+    }
+    bool finish() override {
+        if (!encoder->finish()) {
+            failure = encoder->error();
+            if (failure.empty()) failure = destination.string();
+            return false;
+        }
+        try {
+            if (accepted != expected || !fs::file_size(file))
+                throw std::runtime_error("incomplete video");
+            spirula::replace_file(file, destination);
+            return true;
+        } catch (const std::exception& ex) {
+            failure = ex.what();
+            return false;
+        }
+    }
+    void cancel() override { encoder->cancel(); }
+    std::string error() const override { return failure.empty() ? encoder->error() : failure; }
+    int channels() const override { return encoder->channels(); }
+    int written() const override { return encoder->written(); }
+    bool full() const override { return encoder->full(); }
+};
+
 std::unique_ptr<FrameSink> open_output_sink(const RenderProject& p, const Encoder& e, int frames) {
     const Output& o = p.output;
     int W = 0, H = 0;
     output_size(o, W, H);
-    if (output_is_mp4(o)) {
-        std::error_code ec;
-        const fs::path parent = fs::u8path(o.path).parent_path();
-        if (!parent.empty()) fs::create_directories(parent, ec);
-        const bool sphere = !p.keys.empty() && p.lens_at(0).projection == Projection::Equirect;
-        return open_pipe_sink(encoder_argv(e, W, H, o.fps, o.codec, o.quality, sphere, o.path));
+    if (o.kind == OutputKind::Video) {
+        auto out = std::make_unique<VideoOutput>(o.path, frames);
+        if (output_is_mp4(o)) {
+            const bool sphere = !p.keys.empty() && p.lens_at(0).projection == Projection::Equirect;
+            out->encoder = open_pipe_sink(encoder_argv(e, W, H, o.fps, o.codec, o.quality, sphere, out->path()));
+        } else {
+            out->encoder = open_gif_sink(out->path(), W, H, o.fps, frames, o.quality);
+        }
+        return out;
     }
-    if (o.kind == OutputKind::Video) return open_gif_sink(o.path, W, H, o.fps, frames, o.quality);
     std::string path = o.path;
     if (o.kind == OutputKind::Frames) {
         // A folder: the frames are numbered inside it.

@@ -2435,7 +2435,14 @@ void RenderSession::start_export(bool no_builtin, bool confirmed) {
         }
         _job.builtin = e.kind == Encoder::BuiltIn;
     }
-    _job.sink = open_output_sink(_project, e, _job.frames);
+    try {
+        _job.sink = open_output_sink(_project, e, _job.frames);
+    } catch (const std::exception& ex) {
+        _status = format(msg::render_failed, {std::string(ex.what())});
+        _status_err = true;
+        _export_end = ExportEnd{false, ex.what()};
+        return;
+    }
     _job.state = Job::Preparing;
     _job.started = now_s();
     if (!no_builtin) _job_clock.start(progress_now());
@@ -2448,10 +2455,6 @@ void RenderSession::cancel_export() {
     if (_job.state == Job::Idle) return;
     if (_job.finisher.joinable()) _job.finisher.join();
     if (_job.sink) _job.sink->cancel();
-    if (!_job.photo && _project.output.kind == OutputKind::Video) {
-        std::error_code ec;
-        fs::remove(fs::u8path(_job.path), ec);
-    }
     _job.sink.reset();
     _job.state = Job::Idle;
     _frames.abandon();
@@ -2514,6 +2517,21 @@ void RenderSession::poll_export() {
                 }
                 j.queued = false;
                 if (!_frames.poll(std::clamp(budget - now_s(), 0.0, 0.004))) continue;
+                std::string failure = _frames.take_error();
+                if (failure.empty() && _project.backdrop == (int)Backdrop::Sky && !_project.background_image.empty())
+                    failure = _frames.image_error(_project.background_image);
+                if (!failure.empty()) {
+                    j.sink->cancel();
+                    j.sink.reset();
+                    j.state = Job::Idle;
+                    _frames.abandon();
+                    _preview_key.clear();
+                    _status = format(msg::render_failed, {failure});
+                    _status_err = true;
+                    _log.push_back(_status);
+                    _export_end = ExportEnd{false, failure};
+                    return;
+                }
                 // The next one goes to the renderers before this one is read
                 // back and written, and while the window draws: they overlap.
                 if (!streaming() && j.frame + 1 < j.frames) {

@@ -157,12 +157,6 @@ struct Models {
     }
 };
 
-void remove_partial(const Output& o) {
-    if (o.kind != OutputKind::Video) return;
-    std::error_code ec;
-    fs::remove(fs::u8path(o.path), ec);
-}
-
 enum Pass { kWritten = 0, kRenderFailed, kSinkFailed, kStopped };
 
 // Every frame into a fresh sink; `err` says why when it did not finish.
@@ -184,13 +178,18 @@ Pass render_all(const RenderProject& p, FrameRenderer& fr, const std::vector<int
             if (pool && pool->waiting) sleep_ms(5);
         }
     }
-    std::unique_ptr<FrameSink> sink = open_output_sink(p, e, frames);
+    std::unique_ptr<FrameSink> sink;
+    try {
+        sink = open_output_sink(p, e, frames);
+    } catch (const std::exception& ex) {
+        err = ex.what();
+        return kSinkFailed;
+    }
     auto time_of = [&](int i) {
         return photo ? photo_time : p.sample_time(i);
     };
     auto give_up = [&](Pass why) {
         sink->cancel();
-        remove_partial(o);
         return why;
     };
     // Each frame goes to the renderers before the one before it is read
@@ -233,7 +232,6 @@ Pass render_all(const RenderProject& p, FrameRenderer& fr, const std::vector<int
     fr.abandon();
     if (!sink->finish()) {
         err = sink->error();
-        remove_partial(o);
         return kSinkFailed;
     }
     return kWritten;
