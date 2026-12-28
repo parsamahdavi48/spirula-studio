@@ -112,6 +112,10 @@ void RenderSession::draw_timeline() {
     const double fps = std::max(_project.edit_fps(), 1.0);
     std::snprintf(now, sizeof now, "%6.2f / %.2f s   #%d", _time, _project.duration(),
                   std::max(1, (int)std::lround((_time - first) * fps) + 1));
+    if (read_only()) {
+        ui::TextRaw(now);
+        return;
+    }
     auto resize = [&](RenderProject::Resize mode) {
         if (!_project.resize_timeline(_requested_end, mode)) return false;
         if (mode == RenderProject::Resize::Retime) _time *= _requested_end / T;
@@ -205,20 +209,20 @@ void RenderSession::draw_timeline() {
                              ImGui::GetContentRegionMax().x - modes_w - scale_w));
     for (int i = 0; i < 3; i++) {
         if (i) ImGui::SameLine();
-        const bool on = (int)_preview_mode == i;
+        const bool on = (int)this->view().mode == i;
         if (ui::KeyButton(*modes[i], 0.0f, nullptr, on) && (!on || (_solo >= 0 && !_solo_edit))) {
             if (!_solo_edit) solo_model(-1);
-            _preview_mode = (PreviewMode)i;
+            this->view().mode = (PreviewMode)i;
             _preview_key.clear();
         }
         ui::help_on_hover(msg::pv_help);
     }
     ImGui::SameLine();
-    int q = _preview_scale <= 0.26f ? 0 : _preview_scale <= 0.51f ? 1 : 2;
+    int q = this->view().scale <= 0.26f ? 0 : this->view().scale <= 0.51f ? 1 : 2;
     const char* qs[] = {"25%", "50%", "100%"};
     ImGui::SetNextItemWidth(scale_w);
     if (ui::ComboRaw("##pvscale", &q, qs, 3)) {
-        _preview_scale = q == 0 ? 0.25f : q == 1 ? 0.5f : 1.0f;
+        this->view().scale = q == 0 ? 0.25f : q == 1 ? 0.5f : 1.0f;
         _preview_key.clear();
     }
     ui::help_on_hover(msg::pv_scale_help);
@@ -423,6 +427,7 @@ void RenderSession::draw_timeline() {
     if (edge && ImGui::IsItemClicked(0)) {
         _edge_from = T;
     } else if (transition_shot >= 0) {
+        inspect_shot(transition_shot, true, transition_exit);
         _precision_exit = transition_exit;
         _precision_shot = transition_shot;
         const Shot& sh = shots[(size_t)transition_shot];
@@ -430,6 +435,7 @@ void RenderSession::draw_timeline() {
         _drag_shot = -1;
         _scrubbing = false;
     } else if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && shot_hot >= 0) {
+        inspect_shot(shot_hot, shot_part != 0, shot_part >= 2);
         _drag_shot = shot_hot;
         _drag_shot_part = shot_part;
         const Shot& sh = shots[(size_t)shot_hot];
@@ -483,6 +489,8 @@ void RenderSession::draw_timeline() {
                 if (order[i] == _drag_key) dragged = (int)i;
             }
             _drag_key = dragged;
+            if (dragged >= 0)
+                _subject = {Subject::Kind::Key, 0, dragged, _project.keys[dragged].time};
             // The first key always has a lens of its own: the one it showed.
             if (!_project.keys[0].own_lens) {
                 RenderProject p = _project;
@@ -523,6 +531,7 @@ void RenderSession::draw_timeline() {
                 else e.duration = std::clamp(v - exit_start((int)i), frame, std::max(frame, T));
                 break;
         }
+        inspect_shot(_drag_shot, _drag_shot_part != 0, _drag_shot_part >= 2);
         project_changed();
     }
     if (_edge_from > 0 && active && ImGui::IsMouseDragging(0)) {
@@ -649,17 +658,17 @@ void RenderSession::draw_preview_pane() {
         _pv_hold = true;
     }
     // Through mode's caption already is the hint.
-    if (_preview_mode != PreviewMode::Through)
+    if (_pilot && this->view().mode != PreviewMode::Through)
         ui::help_on_hover(msg::pv_through_hint,
                           {(long long)_project.output.width, (long long)_project.output.height,
                            ctrl_key_label()});
     ImGui::SetCursorScreenPos(ImVec2(a.x, b.y + ImGui::GetStyle().ItemSpacing.y));
-    ui::TextDisabled(_preview_mode == PreviewMode::Through ? msg::pv_through_hint : msg::pv_caption,
+    ui::TextDisabled(_pilot && this->view().mode == PreviewMode::Through ? msg::pv_through_hint : msg::pv_caption,
                      {(long long)_project.output.width, (long long)_project.output.height,
                       ctrl_key_label()});
     const float m = px(kSpaceS);
     _pv_drawn = ImGui::GetFrameCount();
-    draw_preview_nav(a.x + m, a.y + m);
+    if (!read_only()) draw_preview_nav(a.x + m, a.y + m);
     steer_preview(hovered, active);
 }
 
@@ -667,11 +676,12 @@ void RenderSession::draw_preview_nav(float x, float y) {
     ImGui::SetCursorScreenPos(ImVec2(x, y));
     // Over the picture, as the viewport's own controls are.
     ImGui::PushStyleColor(ImGuiCol_Button, fade(kFrameBg, 0.7f));
-    if (ui::Button(gmsg::viewport_sec_navigation)) ImGui::OpenPopup("##pvnav");
+    if (ui::Button(_pilot ? msg::pv_pilot : gmsg::viewport_sec_navigation)) ImGui::OpenPopup("##pvnav");
     ImGui::PopStyleColor();
     ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + px(kSpaceXs)),
                             ImGuiCond_Appearing);
     if (!ImGui::BeginPopup("##pvnav")) return;
+    if (ui::Checkbox(msg::pv_pilot, &_pilot) && !_pilot) disarm_pilot();
     const Msg* const modes[5] = {&msg::pv_nav_auto, &gmsg::nav_turntable, &gmsg::nav_trackball,
                                  &gmsg::nav_first_person, &gmsg::nav_free_fly};
     ImGui::SetNextItemWidth(px(kNavFieldW));
@@ -689,8 +699,9 @@ void RenderSession::draw_preview_nav(float x, float y) {
 // The key moves as the viewport's camera would: it is taken into the pane's
 // shared frame as a NavCamera, moved there and put back.
 void RenderSession::steer_preview(bool hovered, bool active) {
+    if (!_pilot || read_only()) return;
     const ImGuiIO& io = ImGui::GetIO();
-    if (hovered || active || _preview_mode == PreviewMode::Through) _pv_pad = true;
+    if (hovered || active || this->view().mode == PreviewMode::Through) _pv_pad = true;
     if (_pv_hold && !ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
         !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !ImGui::IsMouseDown(ImGuiMouseButton_Middle))
         _pv_hold = false;

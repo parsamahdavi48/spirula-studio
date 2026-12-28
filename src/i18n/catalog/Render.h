@@ -5997,6 +5997,21 @@ SS_MSG(pv_through_hint,
     RU("Вид камеры, {0} × {1}. Перетаскивание ведёт камеру, правой кнопкой — сдвиг, колесо или WASD — движение, {2} и колесо — зум."),
     TR("Kamera görünümü, {0} × {1}. Sürükleyerek yönlendirin, sağ sürükleyerek kaydırın, tekerlek ya da WASD ile ilerleyin, {2} ve tekerlekle yakınlaştırın."));
 
+SS_MSG(pv_pilot,
+    EN("Pilot camera"),
+    JA("カメラを操縦"),
+    ZH_HANS("操控相机"),
+    ZH_HANT("操控相機"),
+    KO("카메라 조종"),
+    DE("Kamera steuern"),
+    FR("Piloter la caméra"),
+    ES("Pilotar cámara"),
+    PT("Pilotar câmera"),
+    IT("Pilota camera"),
+    NL("Camera besturen"),
+    RU("Управлять камерой"),
+    TR("Kamerayı yönet"));
+
 SS_MSG(pv_nav_auto,
     EN("Automatic"),
     JA("自動"),

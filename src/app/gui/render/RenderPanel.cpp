@@ -348,7 +348,7 @@ void RenderSession::draw_overwrite_popup() {
 }
 
 void RenderSession::draw_panel() {
-    if (!_panel) return;
+    if (!_panel || read_only()) return;
     draw_overwrite_popup();
     {
         const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
@@ -1398,7 +1398,7 @@ void RenderSession::draw_effects_section(float full) {
                 if (ui::Button(action)) {
                     add_source = i;
                     if (fit && _use_workspace) _project.sources[(size_t)i].placement = _workspace_placement;
-                    _preview_mode = PreviewMode::Through;
+                    this->view().mode = PreviewMode::Through;
                 }
                 ImGui::EndDisabled();
                 if (fit && ui::Checkbox(msg::workspace_fit, &_use_workspace)) _preview_key.clear();
@@ -1801,7 +1801,7 @@ void RenderSession::draw_effects_section(float full) {
             for (int i = 0; i < (int)kinds.size(); ++i)
                 if (kinds[(size_t)i] == kind) order.push_back(i);
         solo_model(-1);
-        _preview_mode = PreviewMode::Through;
+        this->view().mode = PreviewMode::Through;
         const double each = T / (double)order.size();
         _project.shots.clear();
         for (size_t j = 0; j < order.size(); j++) {

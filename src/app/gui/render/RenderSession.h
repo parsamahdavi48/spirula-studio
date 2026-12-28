@@ -116,14 +116,45 @@ public:
     float timeline_height() const;
     // The camera's own view, in the pane's space or on its own.
     enum class PreviewMode { Corner = 0, Beside, Through };
-    PreviewMode preview_mode() const { return _preview_mode; }
+    enum class Workspace { Editing, Camera, Preview };
+    enum class SwitchResult { Ready, Inactive, Dialog, Editing, Recording, Exporting };
+    struct TrackView {
+        float height = 0, expanded_height = 0;
+        std::optional<bool> filmstrip;
+    };
+    struct WorkspaceView {
+        PreviewMode mode = PreviewMode::Corner;
+        float scale = 0.5f, beside = 0.5f, inset = 0.32f;
+        bool scene_inset = false, inset_right = true, inset_top = true;
+        bool library_open = true, inspector_open = true, overlays = true;
+        bool minimized = false, filmstrip = false;
+        enum class Panel { None, Library, View, Inspector, Timeline } maximized = Panel::None;
+        enum class Density { Compact, Normal, Expanded } density = Density::Compact;
+        float library_width = 0, inspector_width = 0, timeline_height = 0, scroll_y = 0;
+        std::map<int, TrackView> rows;  // source ID
+        float pose[12]{}, target[3]{};
+        bool has_pose = false;
+    };
+    struct Subject {
+        enum class Kind { Project, Source, Key, Shot, Transition } kind = Kind::Project;
+        int source_id = 0, index = -1;
+        double time = 0;
+        bool outgoing = false;
+    };
+    Workspace workspace() const { return _workspace; }
+    WorkspaceView& view() { return _views[static_cast<size_t>(_workspace)]; }
+    const WorkspaceView& view() const { return _views[static_cast<size_t>(_workspace)]; }
+    const Subject& subject() const { return _subject; }
+    SwitchResult switch_workspace(Workspace next, bool dialog_open = false);
+    bool read_only() const { return _workspace == Workspace::Preview; }
+    PreviewMode preview_mode() const { return this->view().mode; }
     void workspace_view(ViewportPanel& panel, const spirula::Sim3& file_to_view);
     std::string workspace_path() const {
         if (_solo_edit || _solo < 0 || _solo >= (int)_project.sources.size()) return {};
         return _project.sources[(size_t)_solo].path;
     }
     // Side by side: the camera's share of the width, which a splitter drags.
-    float& beside_share() { return _beside_share; }
+    float& beside_share() { return this->view().beside; }
     void draw_preview_pane();
 
     // The project on disk has changes it does not.
@@ -387,12 +418,16 @@ private:
     int _relink = -1;
     std::string _library_filter;
     FrameRenderer _frames;
-    PreviewMode _preview_mode = PreviewMode::Corner;
-    float _preview_scale = 0.5f;         // of the output size, capped
-    float _beside_share = 0.5f;
+    Workspace _workspace = Workspace::Editing;
+    WorkspaceView _views[3];
+    Subject _subject;
+    bool _pilot = false;
+    void reset_workspaces();
+    void disarm_pilot();
+    void inspect_shot(int index, bool transition, bool outgoing);
+    void validate_subject();
     // The picture in the corner: its width as a share of the pane's, where
     // it was drawn, and a drag of its inner corner resizing it.
-    float _pip_share = 0.32f;
     float _pip_rect[4] = {0, 0, 0, 0};
     bool _pip_resizing = false, _pip_hot = false, _pip_right = true;
     float _pip_pane_w = 0.0f;
@@ -484,7 +519,7 @@ private:
     double _drag_shot_from = 0.0;
     bool _scrubbing = false;
     bool _timeline_hovered = false;
-    float _timeline_zoom = 1.0f;
+    float _timeline_zoom = 1.0f, _timeline_scroll_x = 0;
 
     // The flight: recording since `_fly_t0`, what it recorded, the lens it
     // started with, how it is fitted, and the keys the last fit made -- its

@@ -102,7 +102,96 @@ std::vector<std::string> RenderSession::drain_log() {
     return out;
 }
 
+void RenderSession::disarm_pilot() {
+    _pilot = _pv_pad = _pv_hold = false;
+    _pv_key = _pv_frame = _pv_drawn = -1;
+}
+
+void RenderSession::reset_workspaces() {
+    disarm_pilot();
+    _workspace = Workspace::Editing;
+    for (auto& state : _views) state = {};
+    view().scene_inset = true;
+    auto& preview = _views[static_cast<size_t>(Workspace::Preview)];
+    preview.mode = PreviewMode::Through;
+    preview.library_open = preview.inspector_open = preview.overlays = false;
+    _subject = {};
+    _sel_anchor = _precision_shot = _drag_shot = _drag_key = _press_key = -1;
+    _press_empty = _pip_resizing = _scrubbing = false;
+    _edge_from = 0;
+    _timeline_zoom = 1;
+    _timeline_scroll_x = 0;
+}
+
+RenderSession::SwitchResult RenderSession::switch_workspace(Workspace next, bool dialog_open) {
+    if (!_panel || !_have_project || (size_t)next >= std::size(_views))
+        return SwitchResult::Inactive;
+    if (next == _workspace) return SwitchResult::Ready;
+    if (_flying) return SwitchResult::Recording;
+    if (exporting()) return SwitchResult::Exporting;
+    if (dialog_open || _ask_overwrite || _paste_conflict || _export_after_pick || _relink >= 0 ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
+        return SwitchResult::Dialog;
+    if (ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive() || _precision_id ||
+        _xform.active() || _drag_key >= 0 || _drag_shot >= 0 || _edge_from > 0 ||
+        _scrubbing || _box_keys || _duplicating || _pip_resizing || _pick_waiting ||
+        _pick_target || _press_key >= 0 || _press_empty || _pv_frame >= ImGui::GetFrameCount() - 1)
+        return SwitchResult::Editing;
+
+    auto& from = view();
+    _panel->nav_pose(from.pose, from.target);
+    from.has_pose = true;
+    disarm_pilot();
+    _hot = _handle_hot = -1;
+    _timeline_hovered = _mouse_in = _pip_hot = false;
+    _pip_rect[2] = _pip_rect[3] = 0;
+    validate_subject();
+    if (_solo_edit && (read_only() || next == Workspace::Preview)) _preview_key.clear();
+    _workspace = next;
+    if (view().has_pose) _panel->set_nav_pose(view().pose, view().target);
+    return SwitchResult::Ready;
+}
+
+void RenderSession::inspect_shot(int index, bool transition, bool outgoing) {
+    const Shot& shot = _project.shots.at(index);
+    const int source = shot.source;
+    const int id = source >= 0 && source < (int)_project.sources.size() ? _project.sources[source].id : 0;
+    _subject = {transition ? Subject::Kind::Transition : Subject::Kind::Shot,
+                id, index, shot.start, outgoing};
+}
+
+void RenderSession::validate_subject() {
+    auto exists = [&](int id) {
+        return std::any_of(_project.sources.begin(), _project.sources.end(),
+                           [id](const Source& s) { return s.id == id; });
+    };
+    for (auto& state : _views) {
+        for (auto it = state.rows.begin(); it != state.rows.end();) {
+            if (!exists(it->first)) it = state.rows.erase(it);
+            else ++it;
+        }
+    }
+    const auto i = static_cast<size_t>(_subject.index);
+    if (_subject.kind == Subject::Kind::Source) {
+        if (!exists(_subject.source_id)) _subject = {};
+    } else if (_subject.kind == Subject::Kind::Key) {
+        if (i >= _project.keys.size() || _project.keys[i].time != _subject.time || !_sel[i])
+            _subject = {};
+    } else if (_subject.kind != Subject::Kind::Project) {
+        if (i >= _project.shots.size() || _project.shots[i].start != _subject.time) {
+            _subject = {};
+            return;
+        }
+        const int src = _project.shots[i].source;
+        if (src >= (int)_project.sources.size() ||
+            (src < 0 ? 0 : _project.sources[src].id) != _subject.source_id)
+            _subject = {};
+    }
+}
+
 void RenderSession::open(ViewportPanel* panel) {
+    disarm_pilot();
+    _workspace = Workspace::Editing;
     _panel = panel;
     if (_panel) _panel->set_interactor(this);
     _preview_key.clear();
@@ -110,6 +199,7 @@ void RenderSession::open(ViewportPanel* panel) {
 }
 
 void RenderSession::close(bool switching) {
+    disarm_pilot();
     cancel_export();
     // A camera move is work: one left unsaved goes to autosave.json, never
     // over a project the user named.
@@ -323,6 +413,7 @@ void RenderSession::new_project() {
 void RenderSession::project_changed() {
     _revision++;
     _sel.resize(_project.keys.size(), 0);
+    validate_subject();
 }
 
 const Trajectory& RenderSession::trajectory() {
@@ -334,6 +425,7 @@ const Trajectory& RenderSession::trajectory() {
 }
 
 void RenderSession::reset_history() {
+    reset_workspaces();
     _relink = -1;
     _paste_conflict = _duplicating = _box_keys = false;
     _path_edit = {};
@@ -432,7 +524,7 @@ const Msg* RenderSession::change_label(const std::string& before, const std::str
 }
 
 void RenderSession::goto_step(int i) {
-    if (i < 0 || i >= (int)_hist.size() || i == _head) return;
+    if (read_only() || i < 0 || i >= (int)_hist.size() || i == _head) return;
     try {
         solo_model(-1);
         _project = project_from_json(_hist[(size_t)i].json);
@@ -598,13 +690,15 @@ void RenderSession::open_from(const std::string& path) {
 }
 
 void RenderSession::drop_model(const std::string& path) {
+    if (read_only()) return;
     _relink = -1;
     picked(Pick::AddModel, path);
 }
 
 void RenderSession::picked(Pick kind, const std::string& path) {
-    if (path.empty()) {
+    if (path.empty() || (read_only() && kind != Pick::OpenProject && kind != Pick::SaveProject)) {
         if (kind == Pick::AddModel) _relink = -1;
+        if (kind == Pick::Output) _export_after_pick = false;
         return;
     }
     switch (kind) {
@@ -688,6 +782,8 @@ void RenderSession::select_only(int index) {
     _sel.assign(_project.keys.size(), 0);
     if (index >= 0 && index < (int)_sel.size()) _sel[(size_t)index] = 1;
     _sel_anchor = index;
+    if (selected(index)) _subject = {Subject::Kind::Key, 0, index, _project.keys[index].time};
+    else _subject = {};
 }
 
 // A list's click: alone, Ctrl toggles one, Shift takes the run from the
@@ -696,13 +792,17 @@ void RenderSession::click_select(int index, bool ctrl, bool shift) {
     const int n = (int)_project.keys.size();
     if (index < 0 || index >= n) return;
     _sel.resize((size_t)n, 0);
+    _subject = {Subject::Kind::Key, 0, index, _project.keys[index].time};
     if (shift && _sel_anchor >= 0 && _sel_anchor < n) {
         if (!ctrl) _sel.assign((size_t)n, 0);
         const int a = std::min(_sel_anchor, index), b = std::max(_sel_anchor, index);
         for (int i = a; i <= b; i++) _sel[(size_t)i] = 1;
         return;
     }
-    if (ctrl) _sel[(size_t)index] ^= 1;
+    if (ctrl) {
+        _sel[(size_t)index] ^= 1;
+        if (!_sel[index]) _subject = {};
+    }
     else _sel.assign((size_t)n, 0), _sel[(size_t)index] = 1;
     _sel_anchor = index;
 }
@@ -1127,6 +1227,8 @@ void RenderSession::remove_source(int index) {
 }
 
 void RenderSession::view_source(int index, bool edit) {
+    if (index >= 0 && index < (int)_project.sources.size())
+        _subject = {Subject::Kind::Source, _project.sources[index].id};
     const int r = rt(index);
     if (r < 0 || !_view_model) return;
     // Shown from another model: the keys cross to its placement as above.
@@ -1273,7 +1375,7 @@ void RenderSession::start_flight() {
     _pick_target = _pick_waiting = false;
     // The keys would take the letters the flight flies with.
     _sel.assign(_project.keys.size(), 0);
-    if (_preview_mode == PreviewMode::Through) _preview_mode = PreviewMode::Corner;
+    if (this->view().mode == PreviewMode::Through) this->view().mode = PreviewMode::Corner;
     _flight.clear();
     // Kept through what it was flown through.
     _flight_lens = view_lens();
@@ -1571,6 +1673,7 @@ bool RenderSession::owns_gamepad() const {
 }
 
 bool RenderSession::on_viewport_input(const ViewportInput& in) {
+    if (read_only()) return true;
     _mouse[0] = in.x;
     _mouse[1] = in.y;
     _mouse_in = in.hovered;
@@ -1585,7 +1688,7 @@ bool RenderSession::on_viewport_input(const ViewportInput& in) {
         } else if (_pip_pane_w > 1.0f) {
             const float m = px(10.0f);
             const float w = _pip_right ? _pip_rect[0] + _pip_rect[2] - in.x : in.x - m;
-            _pip_share = std::clamp(w / _pip_pane_w, 0.1f, 0.9f);
+            this->view().inset = std::clamp(w / _pip_pane_w, 0.1f, 0.9f);
             _preview_key.clear();
         }
         return true;
@@ -1625,7 +1728,7 @@ bool RenderSession::on_viewport_input(const ViewportInput& in) {
             return true;
         }
         if (inside && in.double_clicked) {
-            _preview_mode = PreviewMode::Through;
+            this->view().mode = PreviewMode::Through;
             _preview_key.clear();
             return true;
         }
@@ -1862,7 +1965,7 @@ double RenderSession::camera_size() const {
 }
 
 void RenderSession::draw_viewport_overlay(const ViewportOverlay& v) {
-    if (!_have_project || !_panel) return;
+    if (!_have_project || !_panel || !view().overlays) return;
     ImDrawList* dl = v.dl;
     // Flying: the view as it is, a red dot and the time, and the way out.
     if (_flying) {
@@ -1973,11 +2076,11 @@ void RenderSession::draw_viewport_overlay(const ViewportOverlay& v) {
     // The camera's picture in the corner -- the other corner when the
     // selected camera is under it. Its inner corner drags to resize it.
     _pip_rect[2] = 0.0f;
-    if (_preview_mode == PreviewMode::Corner && !_project.keys.empty() && _frames.texture() &&
+    if (this->view().mode == PreviewMode::Corner && !_project.keys.empty() && _frames.texture() &&
         _frames.width() > 0) {
         const float aspect = (float)_frames.height() / (float)_frames.width();
         const float m = px(10.0f);
-        float w = std::clamp(v.w * _pip_share, px(120.0f), std::max(px(120.0f), v.w - 2.0f * m));
+        float w = std::clamp(v.w * this->view().inset, px(120.0f), std::max(px(120.0f), v.w - 2.0f * m));
         if (w * aspect > v.h - 2.0f * m) w = std::max(px(60.0f), (v.h - 2.0f * m) / aspect);
         const float h = w * aspect;
         preview_size(w, h, _preview_w, _preview_h);
@@ -2101,7 +2204,7 @@ void RenderSession::preview_size(float box_w, float box_h, int& W, int& H) const
     double w = std::max(64.0f, box_w), h = w / aspect;
     if (h > box_h && box_h > 32.0f) { h = box_h; w = h * aspect; }
     // Never more than the output, and never more than the scale asks for.
-    const double cap = std::max(0.1, (double)_preview_scale) * _project.output.width;
+    const double cap = std::max(0.1, (double)this->view().scale) * _project.output.width;
     if (w > cap) { w = cap; h = w / aspect; }
     W = std::max(32, (int)std::lround(w));
     H = std::max(18, (int)std::lround(h));
@@ -2132,6 +2235,8 @@ void RenderSession::workspace_view(ViewportPanel& panel, const Sim3& file_to_vie
 }
 
 void RenderSession::solo_model(int index, bool edit) {
+    if (index >= 0 && index < (int)_project.sources.size())
+        _subject = {Subject::Kind::Source, _project.sources[index].id};
     if (index != _solo || !edit) {
         _workspace_ready = false;
         _use_workspace = true;
@@ -2158,10 +2263,10 @@ void RenderSession::request_preview() {
     char key[128];
     std::snprintf(key, sizeof key, "%llu|%.6f|%dx%d|%.3g|%d", (unsigned long long)_revision,
                   _time, W, H, focus, _check_focus ? 1 : 0);
-    if (_solo >= 0 && key == _preview_key) return;
+    if (!read_only() && _solo >= 0 && key == _preview_key) return;
     // Preview only. Keep the timeline, history and export on the real project.
     std::optional<RenderProject> solo;
-    if (_solo >= 0 && _solo_edit) {
+    if (!read_only() && _solo >= 0 && _solo_edit) {
         solo = _project;
         solo->shots.assign(1, Shot{});
         solo->shots.front().source = _solo;
@@ -2252,6 +2357,7 @@ void RenderSession::poll() {
     if (!_have_project) new_project();
     if (_fly_block_key && !ImGui::IsKeyDown((ImGuiKey)_fly_block_key)) _fly_block_key = 0;
     _sel.resize(_project.keys.size(), 0);
+    if (_subject.kind == Subject::Kind::Key && !selected(_subject.index)) _subject = {};
 
     // A click on the pane or the panel stops playback before it lands, so
     // it hits what was under the pointer.
