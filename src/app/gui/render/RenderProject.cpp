@@ -9,6 +9,7 @@
 #include "data/JsonWrite.h"
 
 #include <algorithm>
+#include <limits>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -16,6 +17,7 @@
 #include <fstream>
 #include <locale>
 #include <sstream>
+#include <unordered_map>
 #include <stdexcept>
 
 namespace fs = std::filesystem;
@@ -150,6 +152,9 @@ void write_style(JsonWriter& w, const SourceStyle& y) {
     w.object();
     w.field("points", kPointStyleNames[(int)y.point_style]);
     w.field("point_px", y.point_px);
+    if (y.subpixel) w.field("subpixel", true);
+    if (y.splat_scale != 1.0f) w.field("splat_scale", y.splat_scale);
+    if (y.splat_opacity != 1.0f) w.field("splat_opacity", y.splat_opacity);
     w.field("sphere_radius", y.sphere_radius);
     w.field("cameras", y.cameras);
     w.field("shade", y.shade);
@@ -162,8 +167,15 @@ void write_style(JsonWriter& w, const SourceStyle& y) {
 SourceStyle read_style(const JsonValue& o) {
     SourceStyle y;
     y.point_style = (PointStyle)name_index(kPointStyleNames, get_str(o, "points"), 1);
-    y.point_px = (float)std::clamp(get_num(o, "point_px", 3.0), 0.5, 64.0);
-    y.sphere_radius = (float)std::clamp(get_num(o, "sphere_radius", 0.004), 1e-6, 1.0);
+    auto nonnegative = [&](const char* key, double fallback) {
+        return (float)std::clamp(get_num(o, key, fallback), 0.0,
+                                 (double)std::numeric_limits<float>::max());
+    };
+    y.point_px = nonnegative("point_px", 3.0);
+    y.sphere_radius = nonnegative("sphere_radius", 0.004);
+    y.subpixel = get_bool(o, "subpixel", false);
+    y.splat_scale = nonnegative("splat_scale", 1.0);
+    y.splat_opacity = nonnegative("splat_opacity", 1.0);
     y.cameras = get_bool(o, "cameras", false);
     y.shade = get_bool(o, "shade", true);
     y.flat = get_bool(o, "flat", false);
@@ -474,7 +486,8 @@ bool SourceStyle::operator==(const SourceStyle& o) const {
     return point_style == o.point_style && point_px == o.point_px &&
            sphere_radius == o.sphere_radius && cameras == o.cameras && shade == o.shade &&
            flat == o.flat && colour == o.colour && sh_degree == o.sh_degree &&
-           primitive == o.primitive;
+           subpixel == o.subpixel && splat_scale == o.splat_scale &&
+           splat_opacity == o.splat_opacity && primitive == o.primitive;
 }
 
 void RenderProject::look_at(int source, double t, const std::vector<double>& key_times,
@@ -505,7 +518,11 @@ void RenderProject::look_at(int source, double t, const std::vector<double>& key
     // Sizes glide; what can only be one thing or the other is crossfaded.
     from.point_px = (float)(a->point_px + (b->point_px - a->point_px) * w);
     from.sphere_radius = (float)(a->sphere_radius + (b->sphere_radius - a->sphere_radius) * w);
+    from.splat_scale = (float)(a->splat_scale + (b->splat_scale - a->splat_scale) * w);
+    from.splat_opacity = (float)(a->splat_opacity + (b->splat_opacity - a->splat_opacity) * w);
     to = *b;
+    to.splat_scale = from.splat_scale;
+    to.splat_opacity = from.splat_opacity;
     to.point_px = from.point_px;
     to.sphere_radius = from.sphere_radius;
     if (to == from) return;
@@ -623,11 +640,51 @@ void fit_output_path(Output& o) {
 // JSON
 // ===========================================================================
 
+void RenderProject::assign_source_ids() {
+    std::unordered_map<int, bool> used;
+    for (const auto& s : sources)
+        if (s.id && !used.emplace(s.id, true).second) throw std::runtime_error("duplicate model ID");
+    int next = 1;
+    for (auto& s : sources) if (!s.id) {
+        while (used.count(next)) ++next;
+        s.id = next++;
+    }
+}
+
+bool RenderProject::enhanced() const {
+    if (library || sources.size() > 4) return true;
+    auto changed = [](const SourceStyle& s) {
+        return s.subpixel || s.sphere_radius < 1e-6f || s.sphere_radius > 1.0f ||
+               s.point_px < 0.5f || s.point_px > 64.0f || s.splat_scale != 1.0f || s.splat_opacity != 1.0f;
+    };
+    for (const auto& source : sources)
+        if (changed(source.style) || !source.placement.is_identity()) return true;
+    for (const auto& key : keys)
+        for (const auto& look : key.looks)
+            if (changed(look.style)) return true;
+    return false;
+}
+
+int RenderProject::file_version() const {
+    return kVersion + int(enhanced()) + int(timeline.enabled());
+}
+
+bool RenderProject::needs_upgrade(const RenderProject& previous) const {
+    return (timeline.enabled() && !previous.timeline.enabled()) ||
+           (enhanced() && !previous.library) || previous.legacy_combined;
+}
+
 std::string project_to_json(const RenderProject& p) {
+    const bool enhanced = p.enhanced();
+    if (enhanced && std::any_of(p.sources.begin(), p.sources.end(), [](const Source& s) { return !s.id; })) {
+        auto copy = p;
+        copy.assign_source_ids();
+        return project_to_json(copy);
+    }
     JsonWriter w;
     w.object();
     w.field("format", kFormat);
-    w.field("version", p.timeline.enabled() ? 2 : kVersion);
+    w.field("version", p.file_version());
     if (p.timeline.enabled()) {
         w.key("timeline").object();
         w.key("length").raw(json_number_exact(p.timeline.length));
@@ -692,6 +749,12 @@ std::string project_to_json(const RenderProject& p) {
     for (const Source& s : p.sources) {
         w.object();
         w.field("path", s.path);
+        if (enhanced) w.field("id", s.id);
+        if (!s.placement.is_identity()) {
+            double matrix[12];
+            s.placement.to_3x4(matrix);
+            write_vec(w, "workspace_transform", matrix, 12);
+        }
         w.key("style");
         write_style(w, s.style);
         w.end();
@@ -703,6 +766,8 @@ std::string project_to_json(const RenderProject& p) {
         w.object();
         w.key("start").raw(json_number_exact(s.start));
         w.field("source", s.source);
+        if (enhanced && s.source >= 0 && s.source < (int)p.sources.size())
+            w.field("source_id", p.sources[(size_t)s.source].id);
         w.field("transition", kTransitionNames[(int)s.transition]);
         w.key("duration").raw(json_number_exact(s.duration));
         write_vecf(w, "params", s.param, 2);
@@ -744,6 +809,8 @@ std::string project_to_json(const RenderProject& p) {
             for (const KeyLook& l : k.looks) {
                 w.object();
                 w.field("source", l.source);
+                if (enhanced && l.source >= 0 && l.source < (int)p.sources.size())
+                    w.field("source_id", p.sources[(size_t)l.source].id);
                 w.key("style");
                 write_style(w, l.style);
                 w.end();
@@ -801,10 +868,25 @@ RenderProject project_from_json(const std::string& text) {
     if (!root.is_object() || get_str(root, "format") != kFormat)
         throw std::runtime_error("not a render project");
     const double version = root.has("version") ? get_num(root, "version", -1) : kVersion;
-    if (version != kVersion && version != 2)
+    if (version != kVersion && version != 2 && version != 3)
         throw std::runtime_error("unsupported render project version");
+    auto time_field = [](const JsonValue& o, const char* key, double fallback, double low) {
+        if (!o.has(key)) return fallback;
+        const double v = get_num(o, key, 3601);
+        if (v < low || v > 3600) throw std::runtime_error("unsupported transition time");
+        return v;
+    };
     RenderProject p;
-    if (version == 2) {
+    const bool timed = root.has("timeline");
+    const auto* models = root.find("sources");
+    bool ids = false;
+    if (models && models->is_array())
+        for (const auto& model : models->arr) ids |= model.has("id");
+    if ((version == 1 && (timed || ids)) || (version == 3 && !timed))
+        throw std::runtime_error("inconsistent render project version");
+    p.library = version == 3 || (version == 2 && (!timed || ids));
+    p.legacy_combined = version == 2 && timed && ids;
+    if (timed) {
         const auto* time = root.find("timeline");
         if (!time || !time->is_object()) throw std::runtime_error("missing timeline");
         auto& t = p.timeline;
@@ -882,7 +964,7 @@ RenderProject project_from_json(const std::string& text) {
         const JsonValue* o = root.find(key);
         if (!o || !o->is_object()) return;
         f.colour = (FadeColour)name_index(kFadeNames, get_str(*o, "colour"), 0);
-        f.seconds = std::clamp(get_num(*o, "seconds", 1.0), 0.0, 3600.0);
+        f.seconds = time_field(*o, "seconds", 1.0, 0.0);
     };
     fade("fade_in", p.fade_in);
     fade("fade_out", p.fade_out);
@@ -891,16 +973,45 @@ RenderProject project_from_json(const std::string& text) {
         for (const JsonValue& o : a->arr) {
             Source s;
             s.path = get_str(o, "path");
+            if (p.library && !o.has("id"))
+                throw std::runtime_error("missing model ID");
+            if (p.library && o.has("id")) {
+                const double id = get_num(o, "id", 0);
+                if (id < 1 || id > 2147483647 || id != std::floor(id))
+                    throw std::runtime_error("invalid model ID");
+                s.id = (int)id;
+            }
+            if (p.library && o.has("workspace_transform")) {
+                double matrix[12]{};
+                if (!read_vec(o, "workspace_transform", matrix, 12))
+                    throw std::runtime_error("invalid workspace transform");
+                s.placement = spirula::Sim3::from_3x4(matrix);
+            }
             if (const JsonValue* st = o.find("style"); st && st->is_object())
                 s.style = read_style(*st);
             p.sources.push_back(std::move(s));
         }
     }
+    p.assign_source_ids();
+    std::unordered_map<int, int> by_id;
+    for (int i = 0; i < (int)p.sources.size(); ++i) by_id[p.sources[(size_t)i].id] = i;
+    auto source_index = [&](const JsonValue& item, int fallback) {
+        if (p.library && item.has("source_id")) {
+            const double id = get_num(item, "source_id", 0);
+            if (id < 1 || id > 2147483647 || id != std::floor(id) || !by_id.count((int)id))
+                throw std::runtime_error("unknown model ID");
+            return by_id.at((int)id);
+        }
+        const double index = get_num(item, "source", fallback);
+        if (index < -1 || index > 2147483647 || index != std::floor(index))
+            throw std::runtime_error("invalid model reference");
+        return (int)index;
+    };
     if (const JsonValue* a = root.find("shots"); a && a->is_array()) {
         for (const JsonValue& o : a->arr) {
             Shot s;
             s.start = std::max(0.0, get_num(o, "start", 0.0));
-            s.source = std::max(-1, (int)get_num(o, "source", 0));
+            s.source = source_index(o, 0);
             // Files from before the dips and wipes each became one with a
             // setting: their colour and direction carry over.
             const std::string tr = get_str(o, "transition");
@@ -921,7 +1032,7 @@ RenderProject project_from_json(const std::string& text) {
             read_vecf(o, "params", s.param, 2);
             read_vecf(o, "colour", s.colour, 3);
             s.camera = get_bool(o, "camera", s.camera);
-            s.duration = std::clamp(get_num(o, "duration", 1.0), 0.0, 3600.0);
+            s.duration = time_field(o, "duration", 1.0, 0.0);
             if (const JsonValue* x = o.find("exit"); x && x->is_object()) {
                 ShotExit& e = s.exit;
                 e.own = true;
@@ -931,8 +1042,8 @@ RenderProject project_from_json(const std::string& text) {
                 read_vecf(*x, "params", e.param, 2);
                 read_vecf(*x, "colour", e.colour, 3);
                 e.camera = get_bool(*x, "camera", e.camera);
-                e.duration = std::clamp(get_num(*x, "duration", 1.0), 0.0, 3600.0);
-                e.offset = std::clamp(get_num(*x, "offset", 0.0), -3600.0, 3600.0);
+                e.duration = time_field(*x, "duration", 1.0, 0.0);
+                e.offset = time_field(*x, "offset", 0.0, -3600.0);
             }
             p.shots.push_back(s);
         }
@@ -961,7 +1072,7 @@ RenderProject project_from_json(const std::string& text) {
             if (const JsonValue* ls = o.find("looks"); ls && ls->is_array()) {
                 for (const JsonValue& lo : ls->arr) {
                     const JsonValue* st = lo.find("style");
-                    const int src = (int)get_num(lo, "source", -1);
+                    const int src = source_index(lo, -1);
                     if (src < 0 || src >= (int)p.sources.size() || !st || !st->is_object()) continue;
                     k.looks.push_back({src, read_style(*st)});
                 }
@@ -1006,10 +1117,16 @@ void save_project(const RenderProject& p, const std::string& path) {
     if (fs::exists(target)) {
         bool needs_copy = false;
         const auto previous = load_project(path, &needs_copy);
-        if (p.timeline.enabled() && !previous.timeline.enabled())
-            throw std::runtime_error("enhanced timeline requires Save As to a new file");
+        if (p.needs_upgrade(previous))
+            throw std::runtime_error("enhanced project requires Save As to a new file");
         if (needs_copy)
             throw std::runtime_error("unrecognized fields would be lost. Use Save As with a new name");
+    }
+    for (const auto& shot : p.shots) {
+        auto valid = [](double t) { return t >= 0 && t <= 3600; };
+        if (!valid(shot.duration) || (shot.exit.own &&
+            (!valid(shot.exit.duration) || !valid(std::abs(shot.exit.offset)))))
+            throw std::runtime_error("unsupported transition time");
     }
     const std::string text = project_to_json(p);
     if (!spirula::write_file_atomic(spirula::resolve_output_symlink(target), text.data(), text.size()))
